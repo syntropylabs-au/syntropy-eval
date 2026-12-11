@@ -1,0 +1,253 @@
+"""Unit and CLI integration tests for parallel multi-reviewer panel mode."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from syntropy_eval.cli import main
+from syntropy_eval.ingest import ingest_text
+from syntropy_eval.models import RawClaimFinding
+from syntropy_eval.panel import (
+    FixtureJudge,
+    ReviewerSpec,
+    evaluate_panel,
+    load_panel_config,
+    make_openai_compatible_reviewer,
+)
+from syntropy_eval.rubric import load_rubric
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class _SlowJudge:
+    def __init__(self, findings: list[RawClaimFinding], delay_s: float) -> None:
+        self._findings = findings
+        self._delay_s = delay_s
+        self.thread_name: str | None = None
+
+    def propose_findings(self, document, rubric, evidence):
+        self.thread_name = threading.current_thread().name
+        time.sleep(self._delay_s)
+        return list(self._findings)
+
+
+class _FailingJudge:
+    def propose_findings(self, document, rubric, evidence):
+        raise RuntimeError("simulated upstream 503")
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rubric = load_rubric(ROOT / "rubrics/manuscript_peer_review.yaml")
+        self.doc = ingest_text(
+            "No isotype IgG control arm was included in this study, and blinding was omitted.\n"
+            "Treatment increased insulitis-free islets from 31% to 62% across 6 weeks (p = 0.008).\n"
+            "Statistical power justification and animal randomization logs were omitted.\n",
+            source_name="manuscript.md",
+        )
+
+    def test_parallel_execution_runs_reviewers_concurrently(self) -> None:
+        finding = RawClaimFinding(
+            criterion_id="experimental_design_controls",
+            claim_id="C01",
+            claim_text="Methods omit isotype control and blinding.",
+            source_quote="No isotype IgG control arm was included in this study, and blinding was omitted.",
+            proposed_verdict="supported",
+            rationale="Explicitly missing isotype control and blinding.",
+            score=5.0,
+        )
+        j1 = _SlowJudge([finding], delay_s=0.15)
+        j2 = _SlowJudge([finding], delay_s=0.15)
+
+        t0 = time.monotonic()
+        report = evaluate_panel(
+            self.doc,
+            self.rubric,
+            [
+                ReviewerSpec("r1", j1, model="m1", provider="openai"),
+                ReviewerSpec("r2", j2, model="m2", provider="gemini"),
+            ],
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.27)
+        self.assertIsNotNone(report.panel)
+        assert report.panel is not None
+        self.assertEqual(report.panel.counts["consensus"], 1)
+        self.assertEqual(report.counts["verified"], 1)
+
+    def test_disputed_verdicts_escalate_to_mu_and_block_hallucination_before_merge(self) -> None:
+        r1_findings = [
+            RawClaimFinding(
+                criterion_id="claim_to_data_alignment",
+                claim_id="A1",
+                claim_text="Authors overstate preclinical findings.",
+                source_quote="Treatment increased insulitis-free islets from 31% to 62% across 6 weeks (p = 0.008).",
+                proposed_verdict="contradicted",
+                rationale="Measured only 6 weeks of mouse islets (31% to 62%).",
+                score=2.0,
+            ),
+            RawClaimFinding(
+                criterion_id="replicates_statistical_rigor",
+                claim_id="A2",
+                claim_text="Statistical power justification was omitted.",
+                source_quote="Statistical power justification and animal randomization logs were omitted.",
+                proposed_verdict="supported",
+                rationale="Power calculation missing.",
+                score=4.0,
+            ),
+        ]
+        r2_findings = [
+            RawClaimFinding(
+                criterion_id="claim_to_data_alignment",
+                claim_id="B1",
+                claim_text="Effect size is real but scope is narrow.",
+                source_quote="Treatment increased insulitis-free islets from 31% to 62% across 6 weeks (p = 0.008).",
+                proposed_verdict="partially_supported",
+                rationale="Shows 31% to 62% increase (p = 0.008), partially supporting efficacy.",
+                score=6.0,
+            ),
+            RawClaimFinding(
+                criterion_id="replicates_statistical_rigor",
+                claim_id="B-HALLUC",
+                claim_text="Fabricated p = 0.0001 across 999 patients.",
+                source_quote="Nonexistent sentence from nowhere at all.",
+                proposed_verdict="supported",
+                rationale="Hallucinated claim.",
+                score=9.0,
+            ),
+        ]
+
+        report = evaluate_panel(
+            self.doc,
+            self.rubric,
+            [
+                ReviewerSpec("gpt", FixtureJudge(r1_findings), model="gpt-4.1", provider="openai"),
+                ReviewerSpec("gemini", FixtureJudge(r2_findings), model="gemini-2.5-flash", provider="gemini"),
+            ],
+        )
+        assert report.panel is not None
+        self.assertEqual(report.panel.counts["disputed"], 1)
+        self.assertEqual(report.panel.counts["unique"], 1)
+        self.assertEqual(report.counts["quarantined"], 1)
+        self.assertEqual(report.counts["verified"], 2)
+
+        by_crit = {c.criterion_id: c for c in report.claims if not c.quarantined}
+        disputed = by_crit["claim_to_data_alignment"]
+        self.assertEqual(disputed.effective_verdict, "mu_unresolved")
+        self.assertTrue(disputed.mu_enforced)
+        self.assertTrue(any(m.startswith("panel_verdict_disagreement:") for m in disputed.missing_evidence_fields))
+        self.assertAlmostEqual(disputed.score, 4.0)
+
+        unique = by_crit["replicates_statistical_rigor"]
+        self.assertEqual(unique.effective_verdict, "supported")
+        self.assertIn("[gpt]", unique.rationale)
+
+        quarantined = [c for c in report.claims if c.quarantined]
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].claim_id, "Q-gemini-B-HALLUC")
+
+    def test_partial_reviewer_failure_continues_unless_fail_fast(self) -> None:
+        valid_finding = RawClaimFinding(
+            criterion_id="experimental_design_controls",
+            claim_id="OK1",
+            claim_text="Missing control arm.",
+            source_quote="No isotype IgG control arm was included in this study, and blinding was omitted.",
+            proposed_verdict="supported",
+            rationale="Omission verified.",
+            score=5.0,
+        )
+        report = evaluate_panel(
+            self.doc,
+            self.rubric,
+            [
+                ReviewerSpec("ok_rev", FixtureJudge([valid_finding]), model="m1", provider="openai"),
+                ReviewerSpec("broken_rev", _FailingJudge(), model="m2", provider="gemini"),
+            ],
+        )
+        assert report.panel is not None
+        self.assertEqual(report.panel.counts["reviewers_succeeded"], 1)
+        self.assertEqual(report.panel.counts["reviewers_failed"], 1)
+        self.assertEqual(report.panel.reviewers[1].status, "error")
+        self.assertIn("RuntimeError", report.panel.reviewers[1].error or "")
+
+        with self.assertRaises(RuntimeError):
+            evaluate_panel(
+                self.doc,
+                self.rubric,
+                [
+                    ReviewerSpec("ok_rev", FixtureJudge([valid_finding])),
+                    ReviewerSpec("broken_rev", _FailingJudge()),
+                ],
+                fail_fast=True,
+            )
+
+        with self.assertRaises(RuntimeError):
+            evaluate_panel(
+                self.doc,
+                self.rubric,
+                [ReviewerSpec("broken_rev", _FailingJudge())],
+            )
+
+    def test_provider_presets_and_panel_config_loader(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "test-openai", "GEMINI_API_KEY": "test-gemini"},
+            clear=False,
+        ):
+            r_openai = make_openai_compatible_reviewer("gpt", provider="openai")
+            r_gemini = make_openai_compatible_reviewer("gem", provider="gemini")
+            self.assertEqual(r_openai.judge.base_url, "https://api.openai.com/v1")  # type: ignore[attr-defined]
+            self.assertEqual(
+                r_gemini.judge.base_url,  # type: ignore[attr-defined]
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            )
+            self.assertEqual(r_gemini.judge.api_key, "test-gemini")  # type: ignore[attr-defined]
+
+            loaded = load_panel_config(ROOT / "examples/panel_gpt_gemini.example.json")
+            self.assertEqual([s.name for s in loaded], ["gpt", "gemini"])
+
+    def test_cli_panel_offline_end_to_end_and_tamper_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "panel_out"
+            rc = main(
+                [
+                    "panel",
+                    "--input",
+                    str(ROOT / "examples/biomedical_manuscript/manuscript.md"),
+                    "--rubric",
+                    str(ROOT / "rubrics/manuscript_peer_review.yaml"),
+                    "--panel-findings",
+                    str(ROOT / "examples/biomedical_manuscript/panel_findings_demo.json"),
+                    "--out-dir",
+                    str(out_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(main(["verify-report", str(out_dir)]), 0)
+
+            report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["mode"], "panel-offline")
+            self.assertEqual(report["panel"]["counts"]["consensus"], 1)
+            self.assertEqual(report["panel"]["counts"]["disputed"], 1)
+            self.assertEqual(report["panel"]["counts"]["unique"], 2)
+            self.assertEqual(report["counts"]["verified"], 4)
+            self.assertEqual(report["counts"]["quarantined"], 1)
+            self.assertGreaterEqual(report["counts"]["mu_enforced"], 2)
+
+            report_md = (out_dir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("Reviewer Panel Summary", report_md)
+            self.assertIn("[DISPUTED -> MU:", report_md)
+
+            (out_dir / "CLAIM-MAP.md").write_text("tampered\n", encoding="utf-8")
+            self.assertEqual(main(["verify-report", str(out_dir)]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -91,6 +91,40 @@ In `v0.2.0`, LLM mode defaults to per-criterion prompting (`--per-criterion`, op
 
 ---
 
+## Parallel Multi-Reviewer Panel Mode (`v0.3.0`)
+
+Single-model reviews can overlook subtle statistical omissions or disagree on severity. In `v0.3.0`, `syntropy-eval panel` runs multiple frontier or local `JudgeBackend` instances concurrently via Python stdlib `ThreadPoolExecutor`, passes every reviewer independently through `verify_claim()` **before** aggregation, and clusters verified findings by overlapping source span:
+
+- **`consensus`:** Multiple grounded reviewers agree on verdict for the same claim span (weighted average score preserved).
+- **`disputed` → Auto-`MU`:** Grounded reviewers diverge on verdict — automatically escalated to `mu_unresolved` (`mu_enforced=True`) with both rationales preserved side by side for human review.
+- **`unique`:** A verified omission or contradiction spotted by only one reviewer is preserved with explicit model attribution.
+
+```bash
+# Offline multi-reviewer demo (verifies consensus, dispute->MU, unique, and quarantine)
+PYTHONPATH=src python3 -m syntropy_eval.cli panel \
+  --input examples/biomedical_manuscript/manuscript.md \
+  --rubric rubrics/manuscript_peer_review.yaml \
+  --panel-findings examples/biomedical_manuscript/panel_findings_demo.json \
+  --out-dir out/panel_demo
+
+# Live parallel frontier panel (OpenAI + Gemini OpenAI-compatible endpoint)
+export OPENAI_API_KEY=... GEMINI_API_KEY=...
+PYTHONPATH=src python3 -m syntropy_eval.cli panel \
+  --input paper.md \
+  --rubric rubrics/manuscript_peer_review.yaml \
+  --panel-config examples/panel_gpt_gemini.example.json \
+  --out-dir out/panel_live
+```
+
+### Observed Live Parallel Panel Benchmarks (Frontier GPT-Class + `gemini-2.5-flash`)
+
+| Benchmark Case | Parallel Wall Clock | Per-Reviewer Runtimes | Verified / Quarantined | Panel Outcome | Panel Score |
+| :--- | :---: | :--- | :---: | :--- | :---: |
+| Biomedical Manuscript (`PMC13850278`) | `58.6s` | Frontier GPT-class `58.56s`, `gemini-2.5-flash` `6.47s` | `12 / 0` | `1` consensus, **`2` disputed (`MU`)**, `9` unique | `6.23/10` |
+| Public Policy Broadcast Transcript | `55.6s` | Frontier GPT-class `55.58s`, `gemini-2.5-flash` `7.04s` | `10 / 3` | **`2` consensus**, `0` disputed, `8` unique (3 ungrounded blocked pre-merge) | `5.12/10` |
+
+---
+
 ## Extensibility
 
 Any domain workflow that evaluates structured documents against explicit criteria (e.g., grant review, ethics/biosafety pre-checks, clinical trial appraisal, or policy audits) can be added as a standalone YAML rubric pack conforming to [CONTRACT.md](CONTRACT.md) without modifying core engine code.

@@ -34,12 +34,38 @@ def render_report_markdown(report: EvaluationReport) -> str:
         f"`partially_supported={report.counts['partially_supported']}`, "
         f"`contradicted={report.counts['contradicted']}`, "
         f"`mu_unresolved={report.counts['mu_unresolved']}` (`mu_enforced={report.counts['mu_enforced']}`)",
-        "",
-        "## Criterion Scores",
-        "",
-        "| Criterion | Weight | Score (/10) | Verified | Quarantined | MU |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: |",
     ]
+    if report.panel is not None:
+        pc = report.panel.counts
+        lines.extend(
+            [
+                f"- Panel Agreement: `consensus={pc['consensus']}`, "
+                f"`disputed={pc['disputed']}` (auto-MU), `unique={pc['unique']}` "
+                f"across **{pc['reviewers_succeeded']}/{pc['reviewers_total']}** reviewers",
+                "",
+                "## Reviewer Panel Summary",
+                "",
+                "| Reviewer | Provider / Model | Status | Runtime | Verified | Quarantined | Score (/10) |",
+                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for rs in report.panel.reviewers:
+            prov_model = f"{rs.provider}/{rs.model}" if rs.provider else (rs.model or "custom")
+            r_score = f"{rs.overall_score:.2f}" if rs.overall_score is not None else "N/A"
+            lines.append(
+                f"| `{rs.name}` | `{prov_model}` | **{rs.status}** | {rs.elapsed_seconds:.2f}s | "
+                f"{rs.verified_count} | {rs.quarantined_count} | {r_score} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## Criterion Scores",
+            "",
+            "| Criterion | Weight | Score (/10) | Verified | Quarantined | MU |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
     for cs in report.criterion_scores:
         sc = f"{cs.score:.2f}" if cs.score is not None else "N/A"
         lines.append(
@@ -50,12 +76,27 @@ def render_report_markdown(report: EvaluationReport) -> str:
     verified = [c for c in report.claims if not c.quarantined]
     if not verified:
         lines.append("_No verified findings passed the grounding gate._")
+    panel_lookup = (
+        {d.panel_claim_id: d for d in report.panel.panel_claims}
+        if report.panel is not None
+        else {}
+    )
     for c in verified:
         ev_str = ", ".join(c.evidence_ids) if c.evidence_ids else "None"
         mu_note = " *(MU enforced: missing evidence)*" if c.mu_enforced else ""
+        badge = ""
+        detail = panel_lookup.get(c.claim_id)
+        if detail is not None:
+            r_list = ", ".join(detail.reviewers)
+            if detail.panel_status == "consensus":
+                badge = f" `[CONSENSUS: {r_list}]`"
+            elif detail.panel_status == "disputed":
+                badge = f" `[DISPUTED -> MU: {r_list}]`"
+            else:
+                badge = f" `[UNIQUE: {r_list}]`"
         lines.extend(
             [
-                f"### {c.claim_id} — `{c.effective_verdict}`{mu_note} (`{c.score:.1f}/10`, criterion `{c.criterion_id}`)",
+                f"### {c.claim_id} — `{c.effective_verdict}`{badge}{mu_note} (`{c.score:.1f}/10`, criterion `{c.criterion_id}`)",
                 f"- **Claim:** {c.claim_text}",
                 f"- **Verified Source Quote (`[{c.quote_start}:{c.quote_end}]`):** > {c.source_quote}",
                 f"- **Primary Evidence IDs:** `{ev_str}`",
@@ -82,23 +123,51 @@ def render_report_markdown(report: EvaluationReport) -> str:
 
 def render_claim_map(report: EvaluationReport) -> str:
     """Render 1-to-1 claim-to-verification map following deterministic offset accounting."""
+    has_panel = report.panel is not None
+    panel_lookup = (
+        {d.panel_claim_id: d for d in report.panel.panel_claims}
+        if report.panel is not None
+        else {}
+    )
     lines = [
         "# CLAIM-MAP Verification Ledger",
         "",
         f"Every audited claim from `{report.source_name}` (`sha256:{report.source_sha256}`) is mapped deterministically below.",
         "",
-        "| Claim ID | Criterion | Verdict | Quote Offset | Evidence Verified | Gate Status | Reason |",
-        "| :--- | :--- | :--- | :---: | :---: | :--- | :--- |",
     ]
+    if has_panel:
+        lines.extend(
+            [
+                "| Claim ID | Criterion | Verdict | Panel | Quote Offset | Evidence Verified | Gate Status | Reason |",
+                "| :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "| Claim ID | Criterion | Verdict | Quote Offset | Evidence Verified | Gate Status | Reason |",
+                "| :--- | :--- | :--- | :---: | :---: | :--- | :--- |",
+            ]
+        )
     for c in report.claims:
         offset = f"{c.quote_start}:{c.quote_end}" if c.quote_verified else "NONE"
         gate = "QUARANTINED" if c.quarantined else ("MU_ENFORCED" if c.mu_enforced else "VERIFIED")
         reason = c.quarantine_reason or (
             ",".join(c.missing_evidence_fields) if c.missing_evidence_fields else "ok"
         )
-        lines.append(
-            f"| `{c.claim_id}` | `{c.criterion_id}` | `{c.effective_verdict}` | `{offset}` | `{c.evidence_verified}` | **{gate}** | `{reason}` |"
-        )
+        if has_panel:
+            detail = panel_lookup.get(c.claim_id)
+            if detail is not None:
+                panel_cell = f"{detail.panel_status} ({','.join(detail.reviewers)})"
+            else:
+                panel_cell = "quarantined"
+            lines.append(
+                f"| `{c.claim_id}` | `{c.criterion_id}` | `{c.effective_verdict}` | `{panel_cell}` | `{offset}` | `{c.evidence_verified}` | **{gate}** | `{reason}` |"
+            )
+        else:
+            lines.append(
+                f"| `{c.claim_id}` | `{c.criterion_id}` | `{c.effective_verdict}` | `{offset}` | `{c.evidence_verified}` | **{gate}** | `{reason}` |"
+            )
     lines.append("")
     return "\n".join(lines)
 

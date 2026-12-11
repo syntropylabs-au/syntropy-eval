@@ -36,4 +36,12 @@ echo "==> 4. Running public policy receipts worked example (offline)"
   --mode offline
 "$PY" -B -m syntropy_eval.cli verify-report "$TMP_OUT/policy"
 
+echo "==> 5. Running multi-reviewer panel worked example (offline)"
+"$PY" -B -m syntropy_eval.cli panel \
+  --input "$ROOT/examples/biomedical_manuscript/manuscript.md" \
+  --rubric "$ROOT/rubrics/manuscript_peer_review.yaml" \
+  --panel-findings "$ROOT/examples/biomedical_manuscript/panel_findings_demo.json" \
+  --out-dir "$TMP_OUT/panel"
+"$PY" -B -m syntropy_eval.cli verify-report "$TMP_OUT/panel"
+
 echo "==> ALL VERIFICATION CHECKS PASSED"

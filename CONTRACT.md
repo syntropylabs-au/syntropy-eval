@@ -19,6 +19,9 @@ This document locks the v1.0 schema, verification invariants, and CLI contract f
 4. **Zero-Dependency Core & Cryptographic Receipts:**
    - The core library and CLI run strictly on Python `>=3.10` standard library with offline deterministic execution (`--mode offline`).
    - Every evaluation output directory produces `report.json`, `report.md`, `CLAIM-MAP.md`, and `SHA256SUMS`, verifiable offline via `syntropy-eval verify-report <out_dir>`.
+5. **Parallel Multi-Reviewer Panel Mode (`evaluate_panel` / `panel`):**
+   - Multiple reviewer backends execute concurrently, but every reviewer's findings must pass independently through `verify_claim()` before any panel aggregation occurs.
+   - Verified findings within the same criterion sharing character span overlap (`>= overlap_threshold`, default `0.35`) cluster together: matching effective verdicts merge as `consensus`, single-reviewer verified findings remain `unique`, and divergent effective verdicts across reviewers are marked `disputed` and automatically escalated to `mu_unresolved` (`mu_enforced=True`) with disagreement metadata preserved.
 
 ## 2. Rubric Schema (YAML)
 
@@ -42,6 +45,7 @@ Top-level required keys:
 ```bash
 syntropy-eval validate-rubric <rubric.yaml>
 syntropy-eval run --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot]
+syntropy-eval panel --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] (--panel-config <panel.json> | --panel-findings <findings.json>) --out-dir <dir> [--per-criterion | --single-shot] [--overlap-threshold 0.35] [--max-workers N] [--fail-fast]
 syntropy-eval verify-report <out-dir>
 ```
 

@@ -12,6 +12,12 @@ VERDICTS: tuple[str, ...] = (
     "mu_unresolved",
 )
 
+PANEL_STATUSES: tuple[str, ...] = (
+    "consensus",
+    "disputed",
+    "unique",
+)
+
 CHECK_TYPES: tuple[str, ...] = (
     "text_rigor",
     "claim_vs_evidence",
@@ -151,6 +157,64 @@ class CriterionScore:
 
 
 @dataclass(frozen=True)
+class ReviewerSummary:
+    """Execution and grounding summary for a single reviewer in a panel run."""
+
+    name: str
+    model: str
+    provider: str
+    status: str
+    elapsed_seconds: float
+    verified_count: int
+    quarantined_count: int
+    overall_score: float | None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class PanelClaimDetail:
+    """Attribution and verdict agreement metadata for an aggregated panel finding."""
+
+    panel_claim_id: str
+    criterion_id: str
+    panel_status: str
+    reviewers: tuple[str, ...]
+    reviewer_verdicts: dict[str, str]
+    reviewer_scores: dict[str, float]
+    effective_verdict: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "panel_claim_id": self.panel_claim_id,
+            "criterion_id": self.criterion_id,
+            "panel_status": self.panel_status,
+            "reviewers": list(self.reviewers),
+            "reviewer_verdicts": dict(self.reviewer_verdicts),
+            "reviewer_scores": dict(self.reviewer_scores),
+            "effective_verdict": self.effective_verdict,
+        }
+
+
+@dataclass(frozen=True)
+class PanelSummary:
+    """Parallel panel metadata summarizing participating reviewers and claim agreement."""
+
+    reviewers: tuple[ReviewerSummary, ...]
+    panel_claims: tuple[PanelClaimDetail, ...]
+    counts: dict[str, int]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reviewers": [r.to_dict() for r in self.reviewers],
+            "panel_claims": [c.to_dict() for c in self.panel_claims],
+            "counts": dict(self.counts),
+        }
+
+
+@dataclass(frozen=True)
 class EvaluationReport:
     """Complete verification-gated audit report."""
 
@@ -168,9 +232,10 @@ class EvaluationReport:
     criterion_scores: tuple[CriterionScore, ...]
     claims: tuple[ClaimAudit, ...]
     primary_evidence: tuple[PrimaryEvidence, ...] = field(default_factory=tuple)
+    panel: PanelSummary | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "tool_version": self.tool_version,
             "mode": self.mode,
             "rubric_id": self.rubric_id,
@@ -186,3 +251,6 @@ class EvaluationReport:
             "claims": [c.to_dict() for c in self.claims],
             "primary_evidence": [asdict(e) for e in self.primary_evidence],
         }
+        if self.panel is not None:
+            data["panel"] = self.panel.to_dict()
+        return data

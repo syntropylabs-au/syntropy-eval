@@ -1,0 +1,18 @@
+{
+  "reviewers": [
+    {
+      "name": "gpt",
+      "provider": "openai",
+      "model": "gpt-4.1",
+      "api_key_env": "OPENAI_API_KEY",
+      "per_criterion": true
+    },
+    {
+      "name": "gemini",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "api_key_env": "GEMINI_API_KEY",
+      "per_criterion": true
+    }
+  ]
+}

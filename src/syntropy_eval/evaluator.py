@@ -22,7 +22,7 @@ from .models import (
     RubricPack,
 )
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 class JudgeBackend(Protocol):
@@ -305,6 +305,58 @@ def _heuristic_offline_findings(
     return findings
 
 
+def summarize_audits(
+    rubric: RubricPack,
+    audits: list[ClaimAudit],
+) -> tuple[list[CriterionScore], float | None, dict[str, int]]:
+    """Aggregate criterion-level scores, weighted overall score, and verdict counts."""
+    criterion_scores: list[CriterionScore] = []
+    weighted_sum = 0.0
+    weight_total = 0.0
+
+    for crit in rubric.criteria:
+        c_audits = [a for a in audits if a.criterion_id == crit.id]
+        verified = [a for a in c_audits if not a.quarantined]
+        quarantined_cnt = sum(1 for a in c_audits if a.quarantined)
+        mu_cnt = sum(1 for a in verified if a.effective_verdict == "mu_unresolved")
+        avg_score = (
+            round(sum(a.score for a in verified) / len(verified), 2) if verified else None
+        )
+        if avg_score is not None:
+            weighted_sum += avg_score * crit.weight
+            weight_total += crit.weight
+        criterion_scores.append(
+            CriterionScore(
+                criterion_id=crit.id,
+                title=crit.title,
+                weight=crit.weight,
+                score=avg_score,
+                verified_count=len(verified),
+                quarantined_count=quarantined_cnt,
+                mu_count=mu_cnt,
+            )
+        )
+
+    overall = round(weighted_sum / weight_total, 2) if weight_total > 0 else None
+    counts = {
+        "total_findings": len(audits),
+        "verified": sum(1 for a in audits if not a.quarantined),
+        "quarantined": sum(1 for a in audits if a.quarantined),
+        "supported": sum(1 for a in audits if not a.quarantined and a.effective_verdict == "supported"),
+        "partially_supported": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "partially_supported"
+        ),
+        "contradicted": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "contradicted"
+        ),
+        "mu_unresolved": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "mu_unresolved"
+        ),
+        "mu_enforced": sum(1 for a in audits if a.mu_enforced),
+    }
+    return criterion_scores, overall, counts
+
+
 def evaluate_document(
     document: ParsedDocument,
     rubric: RubricPack,
@@ -361,50 +413,7 @@ def evaluate_document(
             continue
         audits.append(verify_claim(raw, document, criterion, ev_map))
 
-    criterion_scores: list[CriterionScore] = []
-    weighted_sum = 0.0
-    weight_total = 0.0
-
-    for crit in rubric.criteria:
-        c_audits = [a for a in audits if a.criterion_id == crit.id]
-        verified = [a for a in c_audits if not a.quarantined]
-        quarantined_cnt = sum(1 for a in c_audits if a.quarantined)
-        mu_cnt = sum(1 for a in verified if a.effective_verdict == "mu_unresolved")
-        avg_score = (
-            round(sum(a.score for a in verified) / len(verified), 2) if verified else None
-        )
-        if avg_score is not None:
-            weighted_sum += avg_score * crit.weight
-            weight_total += crit.weight
-        criterion_scores.append(
-            CriterionScore(
-                criterion_id=crit.id,
-                title=crit.title,
-                weight=crit.weight,
-                score=avg_score,
-                verified_count=len(verified),
-                quarantined_count=quarantined_cnt,
-                mu_count=mu_cnt,
-            )
-        )
-
-    overall = round(weighted_sum / weight_total, 2) if weight_total > 0 else None
-    counts = {
-        "total_findings": len(audits),
-        "verified": sum(1 for a in audits if not a.quarantined),
-        "quarantined": sum(1 for a in audits if a.quarantined),
-        "supported": sum(1 for a in audits if not a.quarantined and a.effective_verdict == "supported"),
-        "partially_supported": sum(
-            1 for a in audits if not a.quarantined and a.effective_verdict == "partially_supported"
-        ),
-        "contradicted": sum(
-            1 for a in audits if not a.quarantined and a.effective_verdict == "contradicted"
-        ),
-        "mu_unresolved": sum(
-            1 for a in audits if not a.quarantined and a.effective_verdict == "mu_unresolved"
-        ),
-        "mu_enforced": sum(1 for a in audits if a.mu_enforced),
-    }
+    criterion_scores, overall, counts = summarize_audits(rubric, audits)
 
     return EvaluationReport(
         tool_version=VERSION,
