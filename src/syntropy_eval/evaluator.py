@@ -35,6 +35,22 @@ class JudgeBackend(Protocol):
         ...
 
 
+def _parse_llm_json(content: str) -> list[dict[str, Any]]:
+    """Strip optional markdown code fences and extract findings list from LLM JSON."""
+    text = (content or "").strip()
+    fence = re.match(r"^```(?:json)?\s*\n(.*?)\n```$", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+    parsed = json.loads(text)
+    if isinstance(parsed, list):
+        return [x for x in parsed if isinstance(x, dict)]
+    if isinstance(parsed, dict):
+        items = parsed.get("findings") or []
+        if isinstance(items, list):
+            return [x for x in items if isinstance(x, dict)]
+    return []
+
+
 class OpenAICompatibleJudge:
     """Zero-dependency HTTP adapter for OpenAI-compatible chat/completions endpoints."""
 
@@ -44,14 +60,18 @@ class OpenAICompatibleJudge:
         api_key: str | None = None,
         model: str | None = None,
         base_url: str | None = None,
-        timeout_seconds: int = 60,
+        timeout_seconds: int | None = None,
     ) -> None:
         self.api_key = api_key or os.environ.get("SYNTROPY_EVAL_API_KEY", "")
         self.model = model or os.environ.get("SYNTROPY_EVAL_MODEL", "gpt-4.1-mini")
         self.base_url = (
             base_url or os.environ.get("SYNTROPY_EVAL_BASE_URL", "https://api.openai.com/v1")
         ).rstrip("/")
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else int(os.environ.get("SYNTROPY_EVAL_TIMEOUT", "180"))
+        )
 
     def propose_findings(
         self,
@@ -85,12 +105,34 @@ class OpenAICompatibleJudge:
             }
             for ev in evidence
         ]
+        schema_example = {
+            "findings": [
+                {
+                    "criterion_id": rubric.criteria[0].id,
+                    "claim_id": "C01",
+                    "claim_text": "Concise claim audited against the rubric criterion.",
+                    "source_quote": "Exact verbatim substring (>= 20 chars) copied from document_text.",
+                    "proposed_verdict": "supported",
+                    "rationale": "Neutral justification citing ONLY numbers present in document_text or cited primary_evidence.",
+                    "score": 8.0,
+                    "evidence_ids": [],
+                    "evidence_quote": "",
+                    "missing_evidence_fields": [],
+                }
+            ]
+        }
         system_msg = (
-            "You are a strict evidence-grounded audit engine. Return ONLY JSON with a top-level "
-            "'findings' list. Every finding MUST include verbatim 'source_quote' from the input "
-            "document, valid 'criterion_id', 'claim_id', 'claim_text', 'proposed_verdict' "
-            "(supported|partially_supported|contradicted|mu_unresolved), 'rationale', 'score' (0-10), "
-            "'evidence_ids', 'evidence_quote', and 'missing_evidence_fields'. Never fabricate numbers."
+            "You are a strict evidence-grounded audit engine. Audit EVERY criterion in "
+            "rubric.criteria and return 1 to 2 concrete findings per criterion (4 to 8 findings total; "
+            "never return an empty 'findings' list when the document contains claims or methods). "
+            "Return ONLY a JSON object with a top-level 'findings' list matching this schema:\n"
+            f"{json.dumps(schema_example)}\n"
+            "Rules: (1) Copy 'source_quote' VERBATIM (>= 20 chars exact substring) from document_text. "
+            "(2) 'proposed_verdict' MUST be one of: supported, partially_supported, contradicted, mu_unresolved. "
+            "(3) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
+            "'excerpt'; otherwise set 'evidence_quote' to \"\". "
+            "(4) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
+            "that do not appear in document_text or cited primary_evidence."
         )
         user_payload = {
             "rubric": {"id": rubric.id, "title": rubric.title, "criteria": criteria_block},
@@ -121,8 +163,7 @@ class OpenAICompatibleJudge:
         with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         content = payload["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
-        return findings_from_dicts(parsed.get("findings", []))
+        return findings_from_dicts(_parse_llm_json(content))
 
 
 def load_primary_evidence(path: str | Path | None) -> tuple[PrimaryEvidence, ...]:
@@ -140,9 +181,9 @@ def load_primary_evidence(path: str | Path | None) -> tuple[PrimaryEvidence, ...
                 id=str(item["id"]),
                 title=str(item["title"]),
                 source=str(item["source"]),
-                published_at=str(item.get("published_at", "")),
+                published_at=str(item.get("published_at") or ""),
                 excerpt=str(item["excerpt"]),
-                url=str(item.get("url", "")),
+                url=str(item.get("url") or ""),
             )
         )
     return tuple(out)
@@ -152,19 +193,26 @@ def findings_from_dicts(items: list[dict[str, Any]]) -> list[RawClaimFinding]:
     """Convert raw JSON finding objects into typed RawClaimFinding records."""
     out: list[RawClaimFinding] = []
     for idx, item in enumerate(items, 1):
+        score_raw = item.get("score")
         out.append(
             RawClaimFinding(
-                criterion_id=str(item["criterion_id"]),
+                criterion_id=str(item.get("criterion_id") or ""),
                 claim_id=str(item.get("claim_id") or f"C{idx:02d}"),
-                claim_text=str(item["claim_text"]),
-                source_quote=str(item.get("source_quote", "")),
-                proposed_verdict=str(item.get("proposed_verdict", "mu_unresolved")),
-                rationale=str(item.get("rationale", "")),
-                score=float(item.get("score", 0.0)),
-                evidence_ids=tuple(str(x) for x in (item.get("evidence_ids") or [])),
-                evidence_quote=str(item.get("evidence_quote", "")),
+                claim_text=str(item.get("claim_text") or ""),
+                source_quote=str(item.get("source_quote") or ""),
+                proposed_verdict=str(item.get("proposed_verdict") or "mu_unresolved"),
+                rationale=str(item.get("rationale") or ""),
+                score=float(score_raw) if score_raw is not None else 0.0,
+                evidence_ids=tuple(
+                    str(x).strip()
+                    for x in (item.get("evidence_ids") or [])
+                    if x is not None and str(x).strip()
+                ),
+                evidence_quote=str(item.get("evidence_quote") or ""),
                 missing_evidence_fields=tuple(
-                    str(x) for x in (item.get("missing_evidence_fields") or [])
+                    str(x).strip()
+                    for x in (item.get("missing_evidence_fields") or [])
+                    if x is not None and str(x).strip()
                 ),
             )
         )

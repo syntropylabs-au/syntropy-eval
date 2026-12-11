@@ -93,6 +93,19 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(main(["verify-report", str(out_dir)]), 0)
 
+    def test_llm_json_fences_and_null_fields_handled_safely(self) -> None:
+        from syntropy_eval.evaluator import _parse_llm_json, findings_from_dicts
+
+        fenced = '```json\n{"findings": [{"criterion_id": "c1", "claim_text": "Claim", "source_quote": "Quote text here", "evidence_quote": null, "score": null, "evidence_ids": [null, ""], "missing_evidence_fields": [null]}]}\n```'
+        parsed = _parse_llm_json(fenced)
+        self.assertEqual(len(parsed), 1)
+        findings = findings_from_dicts(parsed)
+        self.assertEqual(findings[0].evidence_quote, "")
+        self.assertEqual(findings[0].score, 0.0)
+        self.assertEqual(findings[0].evidence_ids, ())
+        self.assertEqual(findings[0].missing_evidence_fields, ())
+        self.assertEqual(findings[0].proposed_verdict, "mu_unresolved")
+
 
 if __name__ == "__main__":
     unittest.main()
