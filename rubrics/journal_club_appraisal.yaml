@@ -1,0 +1,38 @@
+id: journal_club_appraisal
+version: "1.0.0"
+domain: journal_club
+title: Critical Appraisal & Journal Club Rubric
+description: Structured critical appraisal rubric for dissecting research papers, key figures, methodological flaws, and translational value.
+criteria:
+  - id: core_hypothesis_gap
+    title: Core Hypothesis & Unmet Clinical Need
+    weight: 1.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Assesses clarity of the central biological question and why existing literature fails to answer it.
+    guidance:
+      - Identify primary endpoint vs exploratory readouts.
+  - id: key_figures_to_claims
+    title: Key Figures vs Headline Claims
+    weight: 2.5
+    check_type: claim_vs_evidence
+    requires_primary_evidence: false
+    description: Audits whether the central figures actually substantiate the authors' headline narrative.
+    guidance:
+      - Inspect effect magnitude, baseline normalization, and selective subgroup emphasis.
+  - id: methodological_weaknesses
+    title: Methodological & Assay Weaknesses
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Surfaces assay limitations, unblinded scoring, batch effects, and missing orthogonal validation.
+    guidance:
+      - Flag reliance on a single assay modality without orthogonal confirmation.
+  - id: translational_relevance_mu
+    title: Translational Relevance & Open Questions (MU)
+    weight: 1.5
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Evaluates external validity, dosing/exposure realism, and open questions for journal club discussion.
+    guidance:
+      - Explicitly list what remains unresolved (MU) before human translation or replication.

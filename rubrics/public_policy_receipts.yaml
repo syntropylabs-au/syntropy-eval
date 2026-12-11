@@ -1,0 +1,40 @@
+id: public_policy_receipts
+version: "1.0.0"
+domain: public_policy
+title: Public Policy & Speech Evidence Receipts
+description: Non-partisan primary-source verification rubric checking quantitative accuracy, denominators, mechanism claims, and MU uncertainty without partisan adjectives.
+criteria:
+  - id: primary_source_numeric_fidelity
+    title: Primary-Source Numeric & Baseline Fidelity
+    weight: 2.5
+    check_type: claim_vs_evidence
+    requires_primary_evidence: true
+    description: Verifies stated budget totals, savings, inflation, and statistical figures directly against cited official Treasury, budget, or agency records.
+    guidance:
+      - Require cited primary evidence records before issuing supported or contradicted verdicts.
+      - Quote exact document, table, or advisory alongside the timestamped spoken claim.
+  - id: denominator_baseline_integrity
+    title: Denominator, Horizon & Deferral Integrity
+    weight: 2.0
+    check_type: denominator_check
+    requires_primary_evidence: true
+    description: Audits nominal vs real framing, multi-year vs annual totals, per-capita scaling, and spending deferrals vs structural cuts.
+    guidance:
+      - Flag multi-year headline totals compared against single-year budgets without normalization.
+      - Distinguish re-profiled/delayed expenditure from permanent structural savings.
+  - id: mechanism_accuracy
+    title: Technical & Causal Mechanism Accuracy
+    weight: 2.0
+    check_type: claim_vs_evidence
+    requires_primary_evidence: true
+    description: Checks whether technical mechanisms (e.g., cybersecurity, energy grids, cryptography, economics) match authoritative engineering or agency advisories.
+    guidance:
+      - Separate current real-world attack/policy mechanisms from hypothetical long-term risks.
+  - id: contested_policy_mu
+    title: Normative Debate & Contested Uncertainty (MU)
+    weight: 1.5
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Keeps value judgments, economic forecasts, and contested treaty/policy debates neutral and explicitly tagged as MU.
+    guidance:
+      - Use defamation-safe descriptive language strictly citing records; mark normative or contested trade-offs mu_unresolved.

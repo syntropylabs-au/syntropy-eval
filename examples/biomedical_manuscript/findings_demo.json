@@ -1,0 +1,67 @@
+{
+  "findings": [
+    {
+      "criterion_id": "experimental_design_controls",
+      "claim_id": "BIO-01",
+      "claim_text": "Methods omit an isotype IgG control arm and do not establish blinded histology scoring.",
+      "source_quote": "No isotype IgG control arm was included, and investigators scoring insulitis histology did not state whether slides were randomized or blinded.",
+      "proposed_verdict": "supported",
+      "rationale": "Only a saline vehicle arm was tested rather than an isotype-matched IgG control, and blinding/randomization status is absent, lowering experimental rigor.",
+      "score": 4.0,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "replicates_statistical_rigor",
+      "claim_id": "BIO-02",
+      "claim_text": "CD4+ Tfh reduction from 4.8% to 2.1% (n = 8 per group, p = 0.008) is reported, but multiple-testing and power justifications are missing.",
+      "source_quote": "Flow cytometry of pancreatic lymph nodes showed CD4+ Tfh frequency declined from 4.8% in saline controls to 2.1% in mAb-X7-treated mice (p = 0.008, unpaired t-test).",
+      "proposed_verdict": "partially_supported",
+      "rationale": "Exact sample size n = 8 and p = 0.008 are stated for Tfh frequency (4.8% vs 2.1%), but normality checks and sample power justification are omitted.",
+      "score": 6.0,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "claim_to_data_alignment",
+      "claim_id": "BIO-03",
+      "claim_text": "Discussion extrapolates 6-week mouse insulitis data to curing human type 1 diabetes progression.",
+      "source_quote": "mAb-X7 completely prevents autoimmune beta-cell destruction and cures human type 1 diabetes progression without off-target immunosuppression.",
+      "proposed_verdict": "contradicted",
+      "rationale": "The Results cover only a 6-week NOD mouse assay (31% to 62% insulitis-free islets); no human clinical data or systemic immune-safety endpoints were measured.",
+      "score": 2.5,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "limitations_mu_boundaries",
+      "claim_id": "BIO-04",
+      "claim_text": "Statistical power adequacy and randomization protocol cannot be verified from the manuscript.",
+      "source_quote": "Statistical power justification and animal randomization logs were not reported in the supplement.",
+      "proposed_verdict": "supported",
+      "rationale": "Without randomization logs or prior power calculations, selection and observer bias remain unresolved.",
+      "score": 4.5,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": [
+        "power_calculation",
+        "randomization_log"
+      ]
+    },
+    {
+      "criterion_id": "claim_to_data_alignment",
+      "claim_id": "BIO-HALLUCINATION-TEST",
+      "claim_text": "Simulated fabricated reviewer critique that must be quarantined by the grounding gate.",
+      "source_quote": "Authors reported a 99% human remission rate at 52 weeks (p = 0.0001).",
+      "proposed_verdict": "supported",
+      "rationale": "This fabricated 99% remission figure (p = 0.0001) does not appear in the manuscript.",
+      "score": 9.0,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": []
+    }
+  ]
+}

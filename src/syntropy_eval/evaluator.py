@@ -1,0 +1,324 @@
+"""Evaluation orchestration with pluggable offline/LLM judges behind the grounding gate."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.request
+from pathlib import Path
+from typing import Any, Protocol
+
+from .grounding import verify_claim
+from .models import (
+    ClaimAudit,
+    CriterionScore,
+    EvaluationReport,
+    ParsedDocument,
+    PrimaryEvidence,
+    RawClaimFinding,
+    RubricPack,
+)
+
+VERSION = "0.1.0"
+
+
+class JudgeBackend(Protocol):
+    """Protocol for pluggable judge backends producing unverified RawClaimFindings."""
+
+    def propose_findings(
+        self,
+        document: ParsedDocument,
+        rubric: RubricPack,
+        evidence: tuple[PrimaryEvidence, ...],
+    ) -> list[RawClaimFinding]:
+        ...
+
+
+class OpenAICompatibleJudge:
+    """Zero-dependency HTTP adapter for OpenAI-compatible chat/completions endpoints."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        timeout_seconds: int = 60,
+    ) -> None:
+        self.api_key = api_key or os.environ.get("SYNTROPY_EVAL_API_KEY", "")
+        self.model = model or os.environ.get("SYNTROPY_EVAL_MODEL", "gpt-4.1-mini")
+        self.base_url = (
+            base_url or os.environ.get("SYNTROPY_EVAL_BASE_URL", "https://api.openai.com/v1")
+        ).rstrip("/")
+        self.timeout_seconds = timeout_seconds
+
+    def propose_findings(
+        self,
+        document: ParsedDocument,
+        rubric: RubricPack,
+        evidence: tuple[PrimaryEvidence, ...],
+    ) -> list[RawClaimFinding]:
+        if not self.api_key:
+            raise RuntimeError(
+                "SYNTROPY_EVAL_API_KEY is not set. Use --mode offline or export SYNTROPY_EVAL_API_KEY."
+            )
+
+        criteria_block = [
+            {
+                "id": c.id,
+                "title": c.title,
+                "check_type": c.check_type,
+                "requires_primary_evidence": c.requires_primary_evidence,
+                "description": c.description,
+                "guidance": list(c.guidance),
+            }
+            for c in rubric.criteria
+        ]
+        evidence_block = [
+            {
+                "id": ev.id,
+                "title": ev.title,
+                "source": ev.source,
+                "published_at": ev.published_at,
+                "excerpt": ev.excerpt,
+            }
+            for ev in evidence
+        ]
+        system_msg = (
+            "You are a strict evidence-grounded audit engine. Return ONLY JSON with a top-level "
+            "'findings' list. Every finding MUST include verbatim 'source_quote' from the input "
+            "document, valid 'criterion_id', 'claim_id', 'claim_text', 'proposed_verdict' "
+            "(supported|partially_supported|contradicted|mu_unresolved), 'rationale', 'score' (0-10), "
+            "'evidence_ids', 'evidence_quote', and 'missing_evidence_fields'. Never fabricate numbers."
+        )
+        user_payload = {
+            "rubric": {"id": rubric.id, "title": rubric.title, "criteria": criteria_block},
+            "primary_evidence": evidence_block,
+            "document_text": document.raw_text,
+        }
+        body = json.dumps(
+            {
+                "model": self.model,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_msg},
+                    {"role": "user", "content": json.dumps(user_payload)},
+                ],
+            }
+        ).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        content = payload["choices"][0]["message"]["content"]
+        parsed = json.loads(content)
+        return findings_from_dicts(parsed.get("findings", []))
+
+
+def load_primary_evidence(path: str | Path | None) -> tuple[PrimaryEvidence, ...]:
+    """Load structured PrimaryEvidence items from JSON list or {'evidence': [...]}."""
+    if path is None:
+        return ()
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    items = raw["evidence"] if isinstance(raw, dict) and "evidence" in raw else raw
+    if not isinstance(items, list):
+        raise ValueError("Evidence JSON must be a list or object with 'evidence' list")
+    out: list[PrimaryEvidence] = []
+    for item in items:
+        out.append(
+            PrimaryEvidence(
+                id=str(item["id"]),
+                title=str(item["title"]),
+                source=str(item["source"]),
+                published_at=str(item.get("published_at", "")),
+                excerpt=str(item["excerpt"]),
+                url=str(item.get("url", "")),
+            )
+        )
+    return tuple(out)
+
+
+def findings_from_dicts(items: list[dict[str, Any]]) -> list[RawClaimFinding]:
+    """Convert raw JSON finding objects into typed RawClaimFinding records."""
+    out: list[RawClaimFinding] = []
+    for idx, item in enumerate(items, 1):
+        out.append(
+            RawClaimFinding(
+                criterion_id=str(item["criterion_id"]),
+                claim_id=str(item.get("claim_id") or f"C{idx:02d}"),
+                claim_text=str(item["claim_text"]),
+                source_quote=str(item.get("source_quote", "")),
+                proposed_verdict=str(item.get("proposed_verdict", "mu_unresolved")),
+                rationale=str(item.get("rationale", "")),
+                score=float(item.get("score", 0.0)),
+                evidence_ids=tuple(str(x) for x in (item.get("evidence_ids") or [])),
+                evidence_quote=str(item.get("evidence_quote", "")),
+                missing_evidence_fields=tuple(
+                    str(x) for x in (item.get("missing_evidence_fields") or [])
+                ),
+            )
+        )
+    return out
+
+
+def _heuristic_offline_findings(
+    document: ParsedDocument,
+    rubric: RubricPack,
+) -> list[RawClaimFinding]:
+    """Fallback deterministic structural checks when --findings JSON is omitted offline."""
+    findings: list[RawClaimFinding] = []
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+", document.raw_text.replace("\n", " "))
+        if len(s.strip()) >= 20
+    ]
+    sample_quote = sentences[0] if sentences else document.raw_text[:80].strip()
+    for idx, criterion in enumerate(rubric.criteria, 1):
+        quote = sentences[idx - 1] if idx - 1 < len(sentences) else sample_quote
+        missing = ("external_primary_evidence",) if criterion.requires_primary_evidence else ()
+        findings.append(
+            RawClaimFinding(
+                criterion_id=criterion.id,
+                claim_id=f"AUTO-{idx:02d}",
+                claim_text=f"Structural check for '{criterion.title}' on {document.source_name}.",
+                source_quote=quote,
+                proposed_verdict="mu_unresolved",
+                rationale=(
+                    "Offline structural pass without external findings payload; verbatim excerpt anchored "
+                    "and marked MU pending full rubric evaluation."
+                ),
+                score=5.0 if not missing else 4.0,
+                evidence_ids=(),
+                evidence_quote="",
+                missing_evidence_fields=missing,
+            )
+        )
+    return findings
+
+
+def evaluate_document(
+    document: ParsedDocument,
+    rubric: RubricPack,
+    *,
+    mode: str = "offline",
+    evidence: tuple[PrimaryEvidence, ...] = (),
+    findings: list[RawClaimFinding] | None = None,
+    judge: JudgeBackend | None = None,
+) -> EvaluationReport:
+    """Run rubric evaluation and gate every finding through deterministic verification."""
+    if mode not in ("offline", "llm"):
+        raise ValueError(f"Unsupported mode {mode!r}; expected 'offline' or 'llm'")
+
+    if mode == "offline":
+        raw_findings = (
+            list(findings)
+            if findings is not None
+            else _heuristic_offline_findings(document, rubric)
+        )
+    else:
+        backend = judge if judge is not None else OpenAICompatibleJudge()
+        raw_findings = backend.propose_findings(document, rubric, evidence)
+
+    crit_map = rubric.criterion_map()
+    ev_map = {e.id: e for e in evidence}
+
+    audits: list[ClaimAudit] = []
+    for raw in raw_findings:
+        criterion = crit_map.get(raw.criterion_id)
+        if criterion is None:
+            audits.append(
+                ClaimAudit(
+                    claim_id=raw.claim_id,
+                    criterion_id=raw.criterion_id,
+                    claim_text=raw.claim_text,
+                    source_quote=raw.source_quote,
+                    proposed_verdict=raw.proposed_verdict,
+                    effective_verdict="mu_unresolved",
+                    rationale=raw.rationale,
+                    score=0.0,
+                    quote_verified=False,
+                    quote_start=None,
+                    quote_end=None,
+                    evidence_ids=tuple(raw.evidence_ids),
+                    evidence_quote=raw.evidence_quote,
+                    evidence_verified=False,
+                    missing_evidence_fields=tuple(raw.missing_evidence_fields),
+                    mu_enforced=False,
+                    quarantined=True,
+                    quarantine_reason=f"unknown_criterion_id:{raw.criterion_id}",
+                )
+            )
+            continue
+        audits.append(verify_claim(raw, document, criterion, ev_map))
+
+    criterion_scores: list[CriterionScore] = []
+    weighted_sum = 0.0
+    weight_total = 0.0
+
+    for crit in rubric.criteria:
+        c_audits = [a for a in audits if a.criterion_id == crit.id]
+        verified = [a for a in c_audits if not a.quarantined]
+        quarantined_cnt = sum(1 for a in c_audits if a.quarantined)
+        mu_cnt = sum(1 for a in verified if a.effective_verdict == "mu_unresolved")
+        avg_score = (
+            round(sum(a.score for a in verified) / len(verified), 2) if verified else None
+        )
+        if avg_score is not None:
+            weighted_sum += avg_score * crit.weight
+            weight_total += crit.weight
+        criterion_scores.append(
+            CriterionScore(
+                criterion_id=crit.id,
+                title=crit.title,
+                weight=crit.weight,
+                score=avg_score,
+                verified_count=len(verified),
+                quarantined_count=quarantined_cnt,
+                mu_count=mu_cnt,
+            )
+        )
+
+    overall = round(weighted_sum / weight_total, 2) if weight_total > 0 else None
+    counts = {
+        "total_findings": len(audits),
+        "verified": sum(1 for a in audits if not a.quarantined),
+        "quarantined": sum(1 for a in audits if a.quarantined),
+        "supported": sum(1 for a in audits if not a.quarantined and a.effective_verdict == "supported"),
+        "partially_supported": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "partially_supported"
+        ),
+        "contradicted": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "contradicted"
+        ),
+        "mu_unresolved": sum(
+            1 for a in audits if not a.quarantined and a.effective_verdict == "mu_unresolved"
+        ),
+        "mu_enforced": sum(1 for a in audits if a.mu_enforced),
+    }
+
+    return EvaluationReport(
+        tool_version=VERSION,
+        mode=mode,
+        rubric_id=rubric.id,
+        rubric_version=rubric.version,
+        rubric_title=rubric.title,
+        domain=rubric.domain,
+        source_name=document.source_name,
+        source_sha256=document.sha256,
+        section_count=len(document.sections),
+        overall_score=overall,
+        counts=counts,
+        criterion_scores=tuple(criterion_scores),
+        claims=tuple(audits),
+        primary_evidence=tuple(evidence),
+    )

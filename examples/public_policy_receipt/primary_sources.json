@@ -1,0 +1,18 @@
+{
+  "evidence": [
+    {
+      "id": "EV-CYBER-01",
+      "title": "Signals Directorate & Home Affairs Briefing Note (Synthetic Fixture)",
+      "source": "National Cyber Advisory Summary",
+      "published_at": "2026-12-08",
+      "excerpt": "Recent breaches exploited unpatched software using AI-automated vulnerability tooling, reducing exploit times toward 31 minutes. Cryptographic quantum attacks (Q-Day) against production RSA have not occurred; agencies target post-quantum migration completion by 2030."
+    },
+    {
+      "id": "EV-BUDGET-01",
+      "title": "2026-27 Budget & Mid-Year Fiscal Update Tables (Synthetic Fixture)",
+      "source": "Commonwealth Treasury Statements",
+      "published_at": "2026-12-09",
+      "excerpt": "Total 2026-27 payments are budgeted at $833.2 billion. Mid-year update identifies $13.0 billion in four-year net savings, including $9.3 billion of re-profiled and deferred capital infrastructure milestones."
+    }
+  ]
+}

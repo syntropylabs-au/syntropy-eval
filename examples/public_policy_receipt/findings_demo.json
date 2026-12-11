@@ -1,0 +1,74 @@
+{
+  "findings": [
+    {
+      "criterion_id": "mechanism_accuracy",
+      "claim_id": "POL-01",
+      "claim_text": "Speaker states Q-Day has arrived and quantum computers are actively breaking RSA in recent breaches.",
+      "source_quote": "We are past Q-Day now—quantum computers are actively breaking RSA encryption in seconds to execute these rolling retail and postal breaches.",
+      "proposed_verdict": "contradicted",
+      "rationale": "National Cyber Advisory records state recent breaches used AI-automated vulnerability tooling (exploit time 31 minutes) and confirm quantum attacks against production RSA have not occurred, with migration scheduled through 2030.",
+      "score": 2.0,
+      "evidence_ids": [
+        "EV-CYBER-01"
+      ],
+      "evidence_quote": "Cryptographic quantum attacks (Q-Day) against production RSA have not occurred; agencies target post-quantum migration completion by 2030.",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "primary_source_numeric_fidelity",
+      "claim_id": "POL-02",
+      "claim_text": "Speaker cites $833.2 billion total federal spending for 2026-27.",
+      "source_quote": "Federal budget expenditure sits at $833.2 billion this year.",
+      "proposed_verdict": "supported",
+      "rationale": "Budget figure matches official Treasury statements reporting $833.2 billion in total 2026-27 budgeted payments.",
+      "score": 9.5,
+      "evidence_ids": [
+        "EV-BUDGET-01"
+      ],
+      "evidence_quote": "Total 2026-27 payments are budgeted at $833.2 billion.",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "denominator_baseline_integrity",
+      "claim_id": "POL-03",
+      "claim_text": "Speaker contrasts a $13 billion four-year savings package against annual spending and characterizes it as largely deferred infrastructure.",
+      "source_quote": "A $13 billion package of four-year savings mostly relies on delaying infrastructure timelines rather than cutting baseline programs.",
+      "proposed_verdict": "partially_supported",
+      "rationale": "Treasury statements confirm $13.0 billion in four-year net savings and $9.3 billion in re-profiled infrastructure milestones, supporting the deferral framing while noting the $13.0 billion is a 4-year cumulative figure rather than a single-year denominator against $833.2 billion.",
+      "score": 7.5,
+      "evidence_ids": [
+        "EV-BUDGET-01"
+      ],
+      "evidence_quote": "Mid-year update identifies $13.0 billion in four-year net savings, including $9.3 billion of re-profiled and deferred capital infrastructure milestones.",
+      "missing_evidence_fields": []
+    },
+    {
+      "criterion_id": "contested_policy_mu",
+      "claim_id": "POL-04",
+      "claim_text": "Normative claim conditioning climate treaty membership on 5-year household electricity bill guarantees.",
+      "source_quote": "no sovereign country should remain a signatory to an international climate accord unless domestic 2050 targets guarantee net lower household power bills within five years.",
+      "proposed_verdict": "mu_unresolved",
+      "rationale": "Treaty trade-offs and forward 5-year household electricity pricing depend on contested modeling assumptions and normative policy priorities.",
+      "score": 5.0,
+      "evidence_ids": [],
+      "evidence_quote": "",
+      "missing_evidence_fields": [
+        "five_year_tariff_projection"
+      ]
+    },
+    {
+      "criterion_id": "primary_source_numeric_fidelity",
+      "claim_id": "POL-HALLUCINATION-TEST",
+      "claim_text": "Fabricated assertion citing an ungrounded $450 billion deficit number.",
+      "source_quote": "Federal budget expenditure sits at $833.2 billion this year.",
+      "proposed_verdict": "supported",
+      "rationale": "Treasury confirmed a $450 billion annual cash deficit in the same table.",
+      "score": 8.0,
+      "evidence_ids": [
+        "EV-BUDGET-01"
+      ],
+      "evidence_quote": "Total 2026-27 payments are budgeted at $833.2 billion.",
+      "missing_evidence_fields": []
+    }
+  ]
+}
