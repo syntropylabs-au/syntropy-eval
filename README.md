@@ -28,7 +28,7 @@ flowchart LR
 
 ### Core Guarantees (See [CONTRACT.md](CONTRACT.md))
 - **Verbatim Quote Offset Grounding:** Every non-quarantined claim records exact `[start:end]` character offsets in the source document (normalizing timestamps/markdown without relaxing numeric fidelity).
-- **Phantom Figure Blocking:** Quantitative values cited in rationales (`p = 0.008`, `42.5%`, `$833.2 billion`, `n = 8`) must exist in the source text, primary evidence record, or quoted claim—fabricated figures are auto-quarantined.
+- **Phantom Figure Blocking:** Quantitative values cited in claims or rationales (`p = 0.008`, `42.5%`, `$833.2 billion`, `n = 8`) must exist in the source text or attached primary evidence record—fabricated figures are auto-quarantined.
 - **Explicit Epistemic Uncertainty (`MU`):** Verdicts use a strict 4-state taxonomy (`supported`, `partially_supported`, `contradicted`, `mu_unresolved`). When `missing_evidence_fields` are present or `requires_primary_evidence: true` has no attached primary record, conclusive verdicts are automatically downgraded to `mu_unresolved`.
 - **Zero Required Dependencies:** Runs cleanly on Python `>=3.10` standard library with reproducible offline verification (`./verify.sh`) and cryptographic `CLAIM-MAP.md` + `SHA256SUMS` receipts.
 
@@ -70,6 +70,24 @@ Both bundled worked examples demonstrate passing verified critiques, enforced `m
 
 - **Biomedical Demo (`4` verified, `1` quarantined, `1` `mu_enforced`)**: flags missing isotype/blinding controls (`BIO-01`), audits `n = 8` / `p = 0.008` reporting (`BIO-02`), catches 6-week mouse → human-cure overreach (`BIO-03`), enforces `MU` on missing randomization logs (`BIO-04`), and blocks a fabricated `99%` / `p = 0.0001` critique.
 - **Public Policy Demo (`4` verified across all 4 verdict states, `1` quarantined)**: separates mechanism conflation (`POL-01`: `contradicted`), accurate `$833.2B` baseline (`POL-02`: `supported`), 4-year deferral denominator framing (`POL-03`: `partially_supported`), contested treaty trade-off (`POL-04`: `mu_unresolved`), and blocks a phantom `$450B` deficit figure.
+
+---
+
+## Empirical Grounding Calibration (Local vs. Frontier Judges)
+
+Real-world per-criterion calibration across three distinct media types shows why the deterministic grounding firewall matters before any finding enters a report:
+
+| Benchmark Case | Rubric Criteria | Judge Backend | Runtime | Verified / Quarantined | Overall Score | Notes |
+| :--- | :---: | :--- | :---: | :---: | :---: | :--- |
+| Public Policy Broadcast Transcript | `4/4` | `gemma3:12b` (local) | `304.5s` | `3 / 5` | `7.27/10` | Quarantine caught 4 unverified transcript quotes + 1 unverified evidence quote |
+| Public Policy Broadcast Transcript | `4/4` | `phi4:14b` (local) | `359.7s` | `3 / 5` | `7.04/10` | Quarantine caught 5 unverified transcript quotes; 1 `MU` downgrade enforced |
+| Public Policy Broadcast Transcript | `4/4` | Frontier GPT-class | `52.4s` | `8 / 0` | `4.25/10` | 100% verbatim grounding (`sup=2`, `part=1`, `contra=1`, `mu=4`) |
+| Biomedical Manuscript (`PMC13850278`) | `5/5` | `gemma3:12b` (local) | `297.2s` | `7 / 3` | `8.00/10` | Quarantine blocked fabricated line-number citations (`34`, `45,52`) |
+| Biomedical Manuscript (`PMC13850278`) | `5/5` | `phi4:14b` (local) | `342.7s` | `9 / 1` | `7.44/10` | Strong manuscript recall; caught missing controls & blinded checks (`mu=7`, `3` enforced) |
+| Biomedical Manuscript (`PMC13850278`) | `5/5` | Frontier GPT-class | `59.6s` | `8 / 0` | `4.61/10` | 100% verbatim grounding; flagged missing sample-size power, blinding & DeLong validation (`mu=7`) |
+| Public Policy Platform Statement | `4/4` | Frontier GPT-class | `61.7s` | `7 / 0` | `4.53/10` | 100% verbatim grounding; separated all uncosted pre-legislation targets into `mu_unresolved` (`7/7`) |
+
+In `v0.2.0`, LLM mode defaults to per-criterion prompting (`--per-criterion`, opt-out via `--single-shot`), strips `<think>` reasoning blocks, and enforces null-safe JSON parsing so both local OpenAI-compatible servers (Ollama) and frontier APIs operate safely behind `syntropy_eval.grounding`.
 
 ---
 

@@ -8,7 +8,7 @@ This document locks the v1.0 schema, verification invariants, and CLI contract f
    No LLM or heuristic finding is ever written to a final report without passing through `syntropy_eval.grounding.verify_claim()`.
 2. **Verbatim Source Attribution:**
    - Every accepted claim must include a `source_quote` whose normalized text matches verbatim inside the normalized ingested source document (`start_offset`, `end_offset` recorded).
-   - If a finding asserts specific statistical or quantitative figures (p-values, percentages, sample sizes, currency amounts, fold changes, or multi-digit values) in its `rationale`, those numbers must appear in the source text, an attached primary evidence excerpt, or the claim text itself—otherwise the finding is **quarantined** (`quarantined=True`).
+   - If a finding asserts specific statistical or quantitative figures (p-values, percentages, sample sizes, currency amounts, fold changes, or multi-digit values) in its `claim_text` or `rationale`, those numbers must appear in the source text or an attached primary evidence excerpt—otherwise the finding is **quarantined** (`quarantined=True`).
 3. **Explicit Epistemic Uncertainty (`MU`):**
    - Supported verdicts are strictly limited to:
      - `supported`
@@ -41,7 +41,7 @@ Top-level required keys:
 
 ```bash
 syntropy-eval validate-rubric <rubric.yaml>
-syntropy-eval run --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm]
+syntropy-eval run --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot]
 syntropy-eval verify-report <out-dir>
 ```
 

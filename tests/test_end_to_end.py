@@ -96,7 +96,7 @@ class EndToEndTests(unittest.TestCase):
     def test_llm_json_fences_and_null_fields_handled_safely(self) -> None:
         from syntropy_eval.evaluator import _parse_llm_json, findings_from_dicts
 
-        fenced = '```json\n{"findings": [{"criterion_id": "c1", "claim_text": "Claim", "source_quote": "Quote text here", "evidence_quote": null, "score": null, "evidence_ids": [null, ""], "missing_evidence_fields": [null]}]}\n```'
+        fenced = '<think>\nReasoning trace.\n</think>\n```json\n{"findings": [{"criterion_id": "c1", "claim_text": "Claim", "source_quote": "Quote text here", "evidence_quote": null, "score": null, "evidence_ids": [null, ""], "missing_evidence_fields": [null]}]}\n```'
         parsed = _parse_llm_json(fenced)
         self.assertEqual(len(parsed), 1)
         findings = findings_from_dicts(parsed)
@@ -105,6 +105,56 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(findings[0].evidence_ids, ())
         self.assertEqual(findings[0].missing_evidence_fields, ())
         self.assertEqual(findings[0].proposed_verdict, "mu_unresolved")
+
+    def test_per_criterion_loop_calls_each_criterion_and_dedupes_ids(self) -> None:
+        from unittest.mock import patch
+
+        from syntropy_eval.evaluator import (
+            OpenAICompatibleJudge,
+            evaluate_document,
+            findings_from_dicts,
+        )
+        from syntropy_eval.ingest import ingest_text
+        from syntropy_eval.rubric import load_rubric
+
+        doc = ingest_text(
+            "No isotype IgG control arm was included in this study.\n"
+            "Statistical power justification and animal randomization logs were not reported.\n",
+            source_name="paper.md",
+        )
+        rubric = load_rubric(ROOT / "rubrics/journal_club_appraisal.yaml")
+        calls: list[str] = []
+
+        def fake_propose(self, document, rub, criteria, evidence):
+            crit = criteria[0]
+            calls.append(crit.id)
+            quote = (
+                "No isotype IgG control arm was included in this study."
+                if len(calls) % 2 == 1
+                else "Statistical power justification and animal randomization logs were not reported."
+            )
+            return findings_from_dicts(
+                [
+                    {
+                        "criterion_id": crit.id,
+                        "claim_id": "C01",
+                        "claim_text": f"Check {crit.id}",
+                        "source_quote": quote,
+                        "proposed_verdict": "supported",
+                        "rationale": "Direct statement in source document.",
+                        "score": 7.5,
+                    }
+                ]
+            )
+
+        with patch.object(OpenAICompatibleJudge, "_propose_for_criteria", new=fake_propose):
+            judge = OpenAICompatibleJudge(api_key="dummy", per_criterion=True)
+            report = evaluate_document(doc, rubric, mode="llm", judge=judge)
+
+        self.assertEqual(len(calls), len(rubric.criteria))
+        claim_ids = [c.claim_id for c in report.claims]
+        self.assertEqual(claim_ids, ["C01", "C02", "C03", "C04"])
+        self.assertEqual(report.counts["verified"], 4)
 
 
 if __name__ == "__main__":

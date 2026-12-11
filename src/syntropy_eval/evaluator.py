@@ -6,6 +6,7 @@ import json
 import os
 import re
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -17,10 +18,11 @@ from .models import (
     ParsedDocument,
     PrimaryEvidence,
     RawClaimFinding,
+    RubricCriterion,
     RubricPack,
 )
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 class JudgeBackend(Protocol):
@@ -36,8 +38,9 @@ class JudgeBackend(Protocol):
 
 
 def _parse_llm_json(content: str) -> list[dict[str, Any]]:
-    """Strip optional markdown code fences and extract findings list from LLM JSON."""
+    """Strip reasoning tags/markdown fences and extract findings list from LLM JSON."""
     text = (content or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
     fence = re.match(r"^```(?:json)?\s*\n(.*?)\n```$", text, flags=re.DOTALL | re.IGNORECASE)
     if fence:
         text = fence.group(1).strip()
@@ -51,6 +54,26 @@ def _parse_llm_json(content: str) -> list[dict[str, Any]]:
     return []
 
 
+def _dedupe_claim_ids(findings: list[RawClaimFinding]) -> list[RawClaimFinding]:
+    """Ensure unique claim IDs across per-criterion judge calls while keeping distinct labels."""
+    used: set[str] = set()
+    counter = 1
+    out: list[RawClaimFinding] = []
+    for f in findings:
+        cid = f.claim_id.strip()
+        if not cid or cid in used:
+            while f"C{counter:02d}" in used:
+                counter += 1
+            cid = f"C{counter:02d}"
+            counter += 1
+            used.add(cid)
+            out.append(replace(f, claim_id=cid))
+        else:
+            used.add(cid)
+            out.append(f)
+    return out
+
+
 class OpenAICompatibleJudge:
     """Zero-dependency HTTP adapter for OpenAI-compatible chat/completions endpoints."""
 
@@ -61,6 +84,7 @@ class OpenAICompatibleJudge:
         model: str | None = None,
         base_url: str | None = None,
         timeout_seconds: int | None = None,
+        per_criterion: bool | None = None,
     ) -> None:
         self.api_key = api_key or os.environ.get("SYNTROPY_EVAL_API_KEY", "")
         self.model = model or os.environ.get("SYNTROPY_EVAL_MODEL", "gpt-4.1-mini")
@@ -72,18 +96,19 @@ class OpenAICompatibleJudge:
             if timeout_seconds is not None
             else int(os.environ.get("SYNTROPY_EVAL_TIMEOUT", "180"))
         )
+        self.per_criterion = (
+            per_criterion
+            if per_criterion is not None
+            else os.environ.get("SYNTROPY_EVAL_PER_CRITERION", "1") != "0"
+        )
 
-    def propose_findings(
+    def _propose_for_criteria(
         self,
         document: ParsedDocument,
         rubric: RubricPack,
+        criteria: tuple[RubricCriterion, ...],
         evidence: tuple[PrimaryEvidence, ...],
     ) -> list[RawClaimFinding]:
-        if not self.api_key:
-            raise RuntimeError(
-                "SYNTROPY_EVAL_API_KEY is not set. Use --mode offline or export SYNTROPY_EVAL_API_KEY."
-            )
-
         criteria_block = [
             {
                 "id": c.id,
@@ -93,7 +118,7 @@ class OpenAICompatibleJudge:
                 "description": c.description,
                 "guidance": list(c.guidance),
             }
-            for c in rubric.criteria
+            for c in criteria
         ]
         evidence_block = [
             {
@@ -105,13 +130,14 @@ class OpenAICompatibleJudge:
             }
             for ev in evidence
         ]
+        target_ids = ", ".join(c.id for c in criteria)
         schema_example = {
             "findings": [
                 {
-                    "criterion_id": rubric.criteria[0].id,
+                    "criterion_id": criteria[0].id,
                     "claim_id": "C01",
                     "claim_text": "Concise claim audited against the rubric criterion.",
-                    "source_quote": "Exact verbatim substring (>= 20 chars) copied from document_text.",
+                    "source_quote": "Exact verbatim substring (>= 20 chars) copied strictly from document_text.",
                     "proposed_verdict": "supported",
                     "rationale": "Neutral justification citing ONLY numbers present in document_text or cited primary_evidence.",
                     "score": 8.0,
@@ -122,16 +148,20 @@ class OpenAICompatibleJudge:
             ]
         }
         system_msg = (
-            "You are a strict evidence-grounded audit engine. Audit EVERY criterion in "
-            "rubric.criteria and return 1 to 2 concrete findings per criterion (4 to 8 findings total; "
-            "never return an empty 'findings' list when the document contains claims or methods). "
+            f"You are a strict evidence-grounded audit engine. Audit the target criterion IDs ({target_ids}) "
+            "and return 1 to 2 concrete findings per target criterion (never return an empty 'findings' list "
+            "when document_text contains relevant claims, methods, or omissions). "
             "Return ONLY a JSON object with a top-level 'findings' list matching this schema:\n"
             f"{json.dumps(schema_example)}\n"
-            "Rules: (1) Copy 'source_quote' VERBATIM (>= 20 chars exact substring) from document_text. "
+            "Rules: "
+            "(1) Copy 'source_quote' VERBATIM (>= 20 chars exact substring) ONLY from document_text — "
+            "NEVER copy text from primary_evidence into 'source_quote'. "
             "(2) 'proposed_verdict' MUST be one of: supported, partially_supported, contradicted, mu_unresolved. "
-            "(3) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
+            "(3) If required evidence, controls, statistical power, or budget costings are absent or contested, "
+            "set 'proposed_verdict' to 'mu_unresolved' and list missing items in 'missing_evidence_fields'. "
+            "(4) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
             "'excerpt'; otherwise set 'evidence_quote' to \"\". "
-            "(4) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
+            "(5) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
             "that do not appear in document_text or cited primary_evidence."
         )
         user_payload = {
@@ -164,6 +194,27 @@ class OpenAICompatibleJudge:
             payload = json.loads(resp.read().decode("utf-8"))
         content = payload["choices"][0]["message"]["content"]
         return findings_from_dicts(_parse_llm_json(content))
+
+    def propose_findings(
+        self,
+        document: ParsedDocument,
+        rubric: RubricPack,
+        evidence: tuple[PrimaryEvidence, ...],
+    ) -> list[RawClaimFinding]:
+        if not self.api_key:
+            raise RuntimeError(
+                "SYNTROPY_EVAL_API_KEY is not set. Use --mode offline or export SYNTROPY_EVAL_API_KEY."
+            )
+        if not self.per_criterion or len(rubric.criteria) <= 1:
+            return _dedupe_claim_ids(
+                self._propose_for_criteria(document, rubric, rubric.criteria, evidence)
+            )
+        collected: list[RawClaimFinding] = []
+        for criterion in rubric.criteria:
+            collected.extend(
+                self._propose_for_criteria(document, rubric, (criterion,), evidence)
+            )
+        return _dedupe_claim_ids(collected)
 
 
 def load_primary_evidence(path: str | Path | None) -> tuple[PrimaryEvidence, ...]:
@@ -262,6 +313,7 @@ def evaluate_document(
     evidence: tuple[PrimaryEvidence, ...] = (),
     findings: list[RawClaimFinding] | None = None,
     judge: JudgeBackend | None = None,
+    per_criterion: bool = True,
 ) -> EvaluationReport:
     """Run rubric evaluation and gate every finding through deterministic verification."""
     if mode not in ("offline", "llm"):
@@ -274,7 +326,7 @@ def evaluate_document(
             else _heuristic_offline_findings(document, rubric)
         )
     else:
-        backend = judge if judge is not None else OpenAICompatibleJudge()
+        backend = judge if judge is not None else OpenAICompatibleJudge(per_criterion=per_criterion)
         raw_findings = backend.propose_findings(document, rubric, evidence)
 
     crit_map = rubric.criterion_map()

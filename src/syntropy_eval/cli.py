@@ -50,6 +50,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         mode=args.mode,
         evidence=evidence,
         findings=raw_findings,
+        per_criterion=args.per_criterion,
     )
     paths = write_report_bundle(report, args.out_dir)
     print(
@@ -94,6 +95,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("offline", "llm"),
         default="offline",
         help="Evaluation mode (default: offline).",
+    )
+    p_run.add_argument(
+        "--per-criterion",
+        dest="per_criterion",
+        action="store_true",
+        default=True,
+        help="Evaluate each rubric criterion in its own focused LLM call (default).",
+    )
+    p_run.add_argument(
+        "--single-shot",
+        dest="per_criterion",
+        action="store_false",
+        help="Evaluate all rubric criteria in a single LLM call.",
     )
     p_run.set_defaults(func=_cmd_run)
 

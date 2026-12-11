@@ -18,7 +18,7 @@ from .models import (
 from .report import verify_report_dir, write_report_bundle
 from .rubric import load_rubric, validate_rubric
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
