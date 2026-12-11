@@ -14,6 +14,7 @@ VERDICTS: tuple[str, ...] = (
 
 PANEL_STATUSES: tuple[str, ...] = (
     "consensus",
+    "thematic_consensus",
     "disputed",
     "unique",
 )
@@ -169,6 +170,8 @@ class ReviewerSummary:
     quarantined_count: int
     overall_score: float | None
     error: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -1,0 +1,52 @@
+id: clinical_trial_consort
+version: "1.0.0"
+domain: biomedical
+title: CONSORT Clinical Trial Rigor & Outcome-Switching Audit
+description: Structured audit of randomized clinical trials against primary registry outcomes, allocation concealment, ITT statistics, harms reporting, and discussion spin.
+criteria:
+  - id: trial_registration_outcome_fidelity
+    title: Trial Registration & Primary Outcome Fidelity
+    weight: 2.5
+    check_type: claim_vs_evidence
+    requires_primary_evidence: true
+    description: Audits agreement between published primary endpoints/enrollment and attached ClinicalTrials.gov registry records.
+    guidance:
+      - Award supported when published primary outcome measure, timeframe, and actual enrollment match the attached primary registry record.
+      - Flag outcome switching, omitted primary time frames, or unreported recruitment shortfalls relative to registered targets.
+      - Mark mu_unresolved if no external registry record is attached or protocol changes remain unverified.
+  - id: randomization_allocation_masking
+    title: Randomization, Allocation Concealment & Masking
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Evaluates sequence generation, independent allocation concealment, identical placebo/comparator controls, and assessor/participant blinding.
+    guidance:
+      - Award supported when sequence generation, concealment mechanism, and multi-party blinding are explicitly documented.
+      - Flag unblinded outcome assessment or broken masking without sensitivity analysis.
+  - id: sample_size_itt_statistics
+    title: Power Calculation, Attrition & ITT Statistics
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Audits a priori sample size justification, intention-to-treat vs per-protocol populations, missing data handling, and exact confidence intervals.
+    guidance:
+      - Verify assumed baseline event rate, minimum clinically important difference, power, and alpha level.
+      - Check exact denominators, attrition counts, multiple-comparison scope, and sensitivity analyses for missing outcome data.
+  - id: harms_safety_reporting
+    title: Adverse Events & Safety Completeness
+    weight: 1.5
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Ensures serious adverse events, discontinuations due to toxicity, and safety monitoring board oversight are explicitly quantified or surfaced as MU.
+    guidance:
+      - Award supported when serious adverse events and safety denominators are symmetrically reported per arm.
+      - Mark safety balance as mu_unresolved when adverse event denominators or discontinuation causes are omitted.
+  - id: abstract_discussion_spin_mu
+    title: Abstract Alignment & Discussion Spin Check (MU)
+    weight: 2.0
+    check_type: claim_vs_evidence
+    requires_primary_evidence: false
+    description: Ensures Abstract headline claims and Discussion conclusions align strictly with primary between-group estimates rather than secondary or within-group trends.
+    guidance:
+      - Mark contradicted when Discussion claims treatment efficacy despite null between-group primary comparisons or significant placebo improvements.
+      - Verify numerical effect estimates, units, and confidence intervals match identically between Abstract and Results.

@@ -1,7 +1,10 @@
 """syntropy-eval: evidence-grounded rubric evaluation and MU claim verification."""
 
 from .connectors import (
+    auto_fetch_trial_evidence,
     budget_document_text,
+    extract_nct_ids,
+    fetch_clinicaltrials_evidence,
     fetch_pmc_document,
     fetch_youtube_transcript,
     ingest_pdf_file,
@@ -37,8 +40,9 @@ from .panel import (
 )
 from .report import render_report_html, verify_report_dir, write_report_bundle
 from .rubric import load_rubric, validate_rubric
+from .server import create_workbench_server
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "__version__",
@@ -63,7 +67,10 @@ __all__ = [
     "load_panel_config",
     "load_panel_findings",
     "evaluate_panel",
+    "auto_fetch_trial_evidence",
     "budget_document_text",
+    "extract_nct_ids",
+    "fetch_clinicaltrials_evidence",
     "fetch_pmc_document",
     "fetch_youtube_transcript",
     "ingest_pdf_file",
@@ -78,4 +85,5 @@ __all__ = [
     "render_report_html",
     "write_report_bundle",
     "verify_report_dir",
+    "create_workbench_server",
 ]

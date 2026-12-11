@@ -171,6 +171,35 @@ class GroundingTests(unittest.TestCase):
         audit = verify_claim(finding, dot_doc, self.crit_text, {})
         self.assertFalse(audit.quarantined)
 
+    def test_scientific_notation_and_thin_spaces_ground_cleanly(self) -> None:
+        sci_doc = ingest_text(
+            "Participants received 1 \u00d7 10^9 CFU daily across 15\u2009068 enrolled women (p = 1e-4).",
+            source_name="sci.md",
+        )
+        ok_finding = RawClaimFinding(
+            criterion_id="rigor",
+            claim_id="SCI-OK",
+            claim_text="Intervention delivered 1e9 CFU across 15,068 participants.",
+            source_quote="Participants received 1 × 10^9 CFU daily across 15 068 enrolled women (p = 1e-4).",
+            proposed_verdict="supported",
+            rationale="Verified 1x10^9 dose across 15068 women at 1e-4 significance.",
+            score=9.0,
+        )
+        self.assertFalse(verify_claim(ok_finding, sci_doc, self.crit_text, {}).quarantined)
+
+        bad_finding = RawClaimFinding(
+            criterion_id="rigor",
+            claim_id="SCI-BAD",
+            claim_text="Dose was 2e9 CFU.",
+            source_quote="Participants received 1 × 10^9 CFU daily across 15 068 enrolled women (p = 1e-4).",
+            proposed_verdict="supported",
+            rationale="Reports fabricated 2 × 10^9 CFU dose.",
+            score=7.0,
+        )
+        bad_audit = verify_claim(bad_finding, sci_doc, self.crit_text, {})
+        self.assertTrue(bad_audit.quarantined)
+        self.assertIn("sci:2e9", bad_audit.quarantine_reason or "")
+
 
 if __name__ == "__main__":
     unittest.main()

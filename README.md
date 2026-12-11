@@ -55,16 +55,17 @@ PYTHONPATH=src python3 -m syntropy_eval.cli run \
 PYTHONPATH=src python3 -m syntropy_eval.cli verify-report out/biomedical
 ```
 
-### Direct Real-World Ingestion (`v0.4.0` Connectors)
-Point `syntropy-eval` (`run` or `panel`) directly at PubMed Central open-access papers (Europe PMC XML + NCBI `efetch` XML + NCBI BioC JSON), YouTube interviews (pure-stdlib Android timedtext XML + `.vtt`/`.srt` parser), or local PDFs (`pdftotext`/`pypdf`), outputting `report.html` alongside Markdown/JSON receipts:
+### Direct Real-World Ingestion (`v0.4.0`–`v0.5.0` Connectors)
+Point `syntropy-eval` (`run` or `panel`) directly at PubMed Central open-access papers (Europe PMC XML + NCBI `efetch` XML + NCBI BioC JSON), YouTube interviews (pure-stdlib Android timedtext XML + `.vtt`/`.srt` parser), or local PDFs (`pdftotext`/`pypdf`), optionally cross-referencing NCT IDs against the ClinicalTrials.gov v2 API (`--verify-trials`), and outputting `report.html` alongside Markdown/JSON receipts:
 
 ```bash
-# Audit an open-access PMC manuscript with parallel GPT + Gemini panel
+# Audit an open-access PMC manuscript with ClinicalTrials.gov v2 registry verification
 PYTHONPATH=src python3 -m syntropy_eval.cli panel \
   --pmc-id PMC7619756 \
-  --rubric rubrics/manuscript_peer_review.yaml \
+  --verify-trials \
+  --rubric rubrics/clinical_trial_consort.yaml \
   --panel-config examples/panel_gpt_gemini.example.json \
-  --out-dir out/pmc7619756
+  --out-dir out/pmc7619756_consort
 
 # Audit a live YouTube speech/interview or local PDF
 PYTHONPATH=src python3 -m syntropy_eval.cli panel \
@@ -84,6 +85,8 @@ PYTHONPATH=src python3 -m syntropy_eval.cli run --pdf paper.pdf --rubric rubrics
 | Rubric Pack | Domain | Highlights |
 | :--- | :--- | :--- |
 | [manuscript_peer_review.yaml](rubrics/manuscript_peer_review.yaml) | `biomedical` | Unmet need, vehicle/isotype controls, blinding & biological vs technical replicates, data-to-claim overreach, `MU` boundaries |
+| [clinical_trial_consort.yaml](rubrics/clinical_trial_consort.yaml) | `biomedical` | Registry outcome alignment (NCT primary/secondary endpoints), sample size & power, allocation concealment, attrition/ITT, adverse-event completeness |
+| [grant_proposal_rigor.yaml](rubrics/grant_proposal_rigor.yaml) | `general` | Unmet need & significance, mechanistic rationale, experimental controls & pitfalls, power/feasibility, milestone realism |
 | [journal_club_appraisal.yaml](rubrics/journal_club_appraisal.yaml) | `journal_club` | Core hypothesis, key figures vs headline claims, assay weaknesses, translational realism |
 | [public_policy_receipts.yaml](rubrics/public_policy_receipts.yaml) | `public_policy` | Primary-source numeric fidelity, multi-year vs annual denominator/deferral audits, technical mechanism checks, defamation-safe `MU` separation |
 
@@ -115,9 +118,10 @@ In `v0.2.0`–`v0.4.0`, LLM mode defaults to parallel per-criterion prompting (`
 
 ## Parallel Multi-Reviewer Panel Mode (`v0.3.0`)
 
-Single-model reviews can overlook subtle statistical omissions or disagree on severity. In `v0.3.0`, `syntropy-eval panel` runs multiple frontier or local `JudgeBackend` instances concurrently via Python stdlib `ThreadPoolExecutor`, passes every reviewer independently through `verify_claim()` **before** aggregation, and clusters verified findings by overlapping source span:
+Single-model reviews can overlook subtle statistical omissions or disagree on severity. `syntropy-eval panel` runs multiple frontier or local `JudgeBackend` instances concurrently via Python stdlib `ThreadPoolExecutor`, passes every reviewer independently through `verify_claim()` **before** aggregation (tracking per-reviewer `prompt_tokens` / `completion_tokens` telemetry), and clusters verified findings via two-tier span overlap and lexical Jaccard similarity:
 
 - **`consensus`:** Multiple grounded reviewers agree on verdict for the same claim span (weighted average score preserved).
+- **`thematic_consensus`:** Multiple grounded reviewers independently raise the same underlying critique on adjacent or non-overlapping evidence quotes (`Jaccard >= 0.28`), deduplicated into a single thematic consensus entry.
 - **`disputed` → Auto-`MU`:** Grounded reviewers diverge on verdict — automatically escalated to `mu_unresolved` (`mu_enforced=True`) with both rationales preserved side by side for human review.
 - **`unique`:** A verified omission or contradiction spotted by only one reviewer is preserved with explicit model attribution.
 
@@ -146,11 +150,24 @@ With parallel per-criterion execution (`criterion_workers=4`), primary `publishe
 
 | Benchmark Case | Parallel Wall Clock | Per-Reviewer Runtimes & Scores | Verified / Quarantined | Panel Outcome | Panel Score |
 | :--- | :---: | :--- | :---: | :--- | :---: |
+| Double-Blind RCT + Registry Audit (`PMC7619756` + `--verify-trials` `NCT03475342`, CONSORT) | `63.8s` | Frontier GPT-class `63.75s` (`8.10`), `gemini-4-neon` `59.10s` (`8.66`, `54,378` tokens) | `11 / 0` | **`8` consensus**, `1` disputed (`MU`), `2` unique; `5/5` CONSORT aligned | **`8.39/10`** |
 | High-Rigor Double-Blind RCT (`PMC7619756`, n=15,068) | `77.7s` | Frontier GPT-class `65.91s` (`6.72`), `gemini-4-neon` `77.72s` (`7.12`) | `16 / 0` | **`3` consensus**, `1` disputed (`MU`), `12` unique (`sup=7`, `contra=0`) | **`7.15/10`** |
 | Under-Enrolled RCT w/ Discussion Spin (`PMC13161528`, n=39) | `73.8s` | Frontier GPT-class `62.29s` (`5.11`), `gemini-4-neon` `73.84s` (`4.33`) | `15 / 0` | **`3` consensus**, `2` disputed (`MU`), `10` unique (`contra=2`) | **`4.58/10`** |
 | Observational Biomarker Study (`PMC13850278`, n=480) | `120.3s` | Frontier GPT-class `63.24s` (`4.22`), `gemini-4-neon` `120.25s` (`4.44`) | `14 / 0` | **`5` consensus**, `0` disputed, `9` unique (`mu=14`) | **`4.44/10`** |
 | Direct YouTube Broadcast Transcript (`rSCsONbYAlY`) | `55.9s` (`0.7s` fetch) | Frontier GPT-class `52.69s` (`4.38`), `gemini-4-neon` `55.89s` (`5.30`) | `12 / 0` | **`2` consensus**, `2` disputed (`MU`), `8` unique (`contra=2`) | **`4.39/10`** |
 | Public Policy Platform Statement (`v0.3.0`) | `112.1s` | Frontier GPT-class `60.00s` (`6.09`), `gemini-4-neon` `112.10s` (`4.69`) | `10 / 0` | **`6` consensus**, `0` disputed, `4` unique (`mu=9`) | **`5.52/10`** |
+
+---
+
+## Local Browser Workbench (`syntropy-eval serve`)
+
+Launch the zero-dependency local web UI backed by Python's stdlib `ThreadingHTTPServer`:
+
+```bash
+PYTHONPATH=src python3 -m syntropy_eval.cli serve --port 8765
+```
+
+- Exposes `/api/meta` (available rubrics and backend status without exposing environment secrets), `/api/audit` (runs single-model or panel audits across PMC IDs, YouTube URLs, or pasted text with optional `--verify-trials`), and path-traversal-guarded `/runs/<run-id>/report.html` outputs.
 
 ---
 

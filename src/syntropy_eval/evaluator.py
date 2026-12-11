@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -25,7 +26,7 @@ from .models import (
     RubricPack,
 )
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 
 class JudgeBackend(Protocol):
@@ -115,6 +116,12 @@ class OpenAICompatibleJudge:
             else (int(env_workers) if env_workers else 4)
         )
         self.max_retries = max(0, int(max_retries))
+        self._usage_lock = threading.Lock()
+        self.last_usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
 
     def _propose_for_criteria(
         self,
@@ -209,6 +216,12 @@ class OpenAICompatibleJudge:
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
+                usage = payload.get("usage")
+                if isinstance(usage, dict):
+                    with self._usage_lock:
+                        self.last_usage["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+                        self.last_usage["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+                        self.last_usage["total_tokens"] += int(usage.get("total_tokens") or 0)
                 content = payload["choices"][0]["message"]["content"]
                 return findings_from_dicts(_parse_llm_json(content))
             except urllib.error.HTTPError as exc:
@@ -235,6 +248,8 @@ class OpenAICompatibleJudge:
             raise RuntimeError(
                 "SYNTROPY_EVAL_API_KEY is not set. Use --mode offline or export SYNTROPY_EVAL_API_KEY."
             )
+        with self._usage_lock:
+            self.last_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         if not self.per_criterion or len(rubric.criteria) <= 1:
             return _dedupe_claim_ids(
                 self._propose_for_criteria(document, rubric, rubric.criteria, evidence)

@@ -283,6 +283,63 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("<script>alert", html_doc)
         self.assertIn("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;", html_doc)
 
+    def test_thematic_consensus_and_token_telemetry_propagation(self) -> None:
+        doc = ingest_text(
+            "Section 1: Treatment packs were identically labeled and concealed by an independent statistician.\n"
+            "Section 2: Random allocation used numbered envelopes so investigators remained masked throughout outcome assessment.\n"
+            "Section 3: Baseline age differed marginally across arms.\n",
+            source_name="rct.md",
+        )
+
+        class _UsageJudge(FixtureJudge):
+            def __init__(self, findings: list[RawClaimFinding], p_tok: int, c_tok: int) -> None:
+                super().__init__(findings)
+                self.last_usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
+
+        r1 = [
+            RawClaimFinding(
+                criterion_id="experimental_design_controls",
+                claim_id="A1",
+                claim_text="Independent allocation concealment and masked outcome assessment.",
+                source_quote="Section 1: Treatment packs were identically labeled and concealed by an independent statistician.",
+                proposed_verdict="supported",
+                rationale="Independent allocation concealment and identical pack masking maintained throughout.",
+                score=9.0,
+            )
+        ]
+        r2 = [
+            RawClaimFinding(
+                criterion_id="experimental_design_controls",
+                claim_id="B1",
+                claim_text="Allocation concealment and investigator masking prevented assessment bias.",
+                source_quote="Section 2: Random allocation used numbered envelopes so investigators remained masked throughout outcome assessment.",
+                proposed_verdict="supported",
+                rationale="Numbered envelopes ensured allocation concealment and masked outcome assessment throughout.",
+                score=8.5,
+            )
+        ]
+
+        rep = evaluate_panel(
+            doc,
+            self.rubric,
+            [
+                ReviewerSpec("gpt", _UsageJudge(r1, 1200, 350), model="gpt-6.1-sol", provider="openai"),
+                ReviewerSpec("gemini", _UsageJudge(r2, 1100, 400), model="gemini-4-neon", provider="gemini"),
+            ],
+        )
+        assert rep.panel is not None
+        self.assertEqual(rep.panel.counts["thematic_consensus"], 1)
+        self.assertEqual(rep.counts["verified"], 1)
+        self.assertEqual(rep.panel.reviewers[0].prompt_tokens, 1200)
+        self.assertEqual(rep.panel.reviewers[1].completion_tokens, 400)
+        from syntropy_eval.report import render_report_html, render_report_markdown
+
+        md = render_report_markdown(rep)
+        html_doc = render_report_html(rep)
+        self.assertIn("[THEMATIC CONSENSUS: gpt, gemini]", md)
+        self.assertIn("1200+350", md)
+        self.assertIn("THEMATIC_CONSENSUS: gpt, gemini", html_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

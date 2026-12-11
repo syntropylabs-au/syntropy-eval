@@ -11,16 +11,20 @@ from unittest.mock import patch
 
 from syntropy_eval.cli import main
 from syntropy_eval.connectors import (
+    auto_fetch_trial_evidence,
     budget_document_text,
+    extract_nct_ids,
     extract_youtube_video_id,
     fetch_pmc_document,
     fetch_youtube_transcript,
     ingest_pdf_file,
     parse_bioc_json,
+    parse_clinicaltrials_study,
     parse_pmc_jats_xml,
     parse_subtitle_text,
     parse_youtube_timedtext_xml,
 )
+from syntropy_eval.ingest import ingest_text
 
 
 class ConnectorTests(unittest.TestCase):
@@ -177,6 +181,68 @@ class ConnectorTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc, 2)
+
+    def test_clinicaltrials_nct_extraction_and_v2_parsing(self) -> None:
+        doc = ingest_text(
+            "Registered under NCT03475342 and follow-up nct01234567; duplicate NCT03475342.",
+            source_name="rct.md",
+        )
+        self.assertEqual(extract_nct_ids(doc.raw_text), ["NCT03475342", "NCT01234567"])
+
+        ct_json = json.dumps(
+            {
+                "protocolSection": {
+                    "identificationModule": {
+                        "nctId": "NCT03475342",
+                        "briefTitle": "World Maternal Antifibrinolytic Trial_2",
+                    },
+                    "statusModule": {
+                        "overallStatus": "COMPLETED",
+                        "startDateStruct": {"date": "2019-08-24"},
+                    },
+                    "sponsorCollaboratorsModule": {
+                        "leadSponsor": {"name": "LSHTM"}
+                    },
+                    "designModule": {
+                        "phases": ["PHASE3"],
+                        "designInfo": {
+                            "allocation": "RANDOMIZED",
+                            "interventionModel": "PARALLEL",
+                            "maskingInfo": {
+                                "masking": "QUADRUPLE",
+                                "whoMasked": ["PARTICIPANT", "INVESTIGATOR"],
+                            },
+                        },
+                        "enrollmentInfo": {"count": 15068, "type": "ACTUAL"},
+                    },
+                    "outcomesModule": {
+                        "primaryOutcomes": [
+                            {
+                                "measure": "Postpartum Haemorrhage",
+                                "timeFrame": "24 hours",
+                                "description": "Estimated blood loss > 500 mL.",
+                            }
+                        ]
+                    },
+                }
+            }
+        ).encode("utf-8")
+
+        ev = parse_clinicaltrials_study(ct_json, "NCT03475342")
+        self.assertEqual(ev.id, "NCT03475342")
+        self.assertEqual(ev.published_at, "2019-08-24")
+        self.assertIn("15068 (ACTUAL)", ev.excerpt)
+        self.assertIn("Postpartum Haemorrhage [Time Frame: 24 hours]", ev.excerpt)
+
+        def fake_get(url: str, **kwargs) -> bytes:
+            if "NCT03475342" in url:
+                return ct_json
+            raise TimeoutError("ignore secondary failure")
+
+        with patch("syntropy_eval.connectors._http_get_bytes", side_effect=fake_get):
+            records = auto_fetch_trial_evidence(doc)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].id, "NCT03475342")
 
 
 if __name__ == "__main__":

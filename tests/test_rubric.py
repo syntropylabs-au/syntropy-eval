@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class RubricTests(unittest.TestCase):
     def test_all_bundled_rubrics_validate(self) -> None:
         rubric_files = sorted((ROOT / "rubrics").glob("*.yaml"))
-        self.assertEqual(len(rubric_files), 3)
+        self.assertEqual(len(rubric_files), 5)
         for path in rubric_files:
             pack = load_rubric(path)
             self.assertGreaterEqual(len(pack.criteria), 4)

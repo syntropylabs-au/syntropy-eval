@@ -38,24 +38,32 @@ def render_report_markdown(report: EvaluationReport) -> str:
     ]
     if report.panel is not None:
         pc = report.panel.counts
+        has_tokens = any((rs.prompt_tokens + rs.completion_tokens) > 0 for rs in report.panel.reviewers)
+        tok_header = " Tokens |" if has_tokens else ""
+        tok_sep = " :---: |" if has_tokens else ""
         lines.extend(
             [
                 f"- Panel Agreement: `consensus={pc['consensus']}`, "
+                f"`thematic_consensus={pc.get('thematic_consensus', 0)}`, "
                 f"`disputed={pc['disputed']}` (auto-MU), `unique={pc['unique']}` "
                 f"across **{pc['reviewers_succeeded']}/{pc['reviewers_total']}** reviewers",
                 "",
                 "## Reviewer Panel Summary",
                 "",
-                "| Reviewer | Provider / Model | Status | Runtime | Verified | Quarantined | Score (/10) |",
-                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: |",
+                f"| Reviewer | Provider / Model | Status | Runtime | Verified | Quarantined | Score (/10) |{tok_header}",
+                f"| :--- | :--- | :---: | :---: | :---: | :---: | :---: |{tok_sep}",
             ]
         )
         for rs in report.panel.reviewers:
             prov_model = f"{rs.provider}/{rs.model}" if rs.provider else (rs.model or "custom")
             r_score = f"{rs.overall_score:.2f}" if rs.overall_score is not None else "N/A"
+            tok_cell = ""
+            if has_tokens:
+                tot = rs.prompt_tokens + rs.completion_tokens
+                tok_cell = f" {rs.prompt_tokens}+{rs.completion_tokens} ({tot}) |" if tot > 0 else " — |"
             lines.append(
                 f"| `{rs.name}` | `{prov_model}` | **{rs.status}** | {rs.elapsed_seconds:.2f}s | "
-                f"{rs.verified_count} | {rs.quarantined_count} | {r_score} |"
+                f"{rs.verified_count} | {rs.quarantined_count} | {r_score} |{tok_cell}"
             )
 
         if report.panel.criterion_comparisons:
@@ -117,6 +125,8 @@ def render_report_markdown(report: EvaluationReport) -> str:
             r_list = ", ".join(detail.reviewers)
             if detail.panel_status == "consensus":
                 badge = f" `[CONSENSUS: {r_list}]`"
+            elif detail.panel_status == "thematic_consensus":
+                badge = f" `[THEMATIC CONSENSUS: {r_list}]`"
             elif detail.panel_status == "disputed":
                 badge = f" `[DISPUTED -> MU: {r_list}]`"
             else:
@@ -201,7 +211,7 @@ def render_claim_map(report: EvaluationReport) -> str:
 
 def _badge_class(label: str) -> str:
     norm = label.lower()
-    if norm in ("supported", "consensus", "aligned", "ok", "verified"):
+    if norm in ("supported", "consensus", "thematic_consensus", "aligned", "ok", "verified"):
         return "badge-ok"
     if norm in ("partially_supported", "single_reviewer"):
         return "badge-warn"
@@ -226,10 +236,14 @@ def render_report_html(report: EvaluationReport) -> str:
     sections: list[str] = []
 
     if report.panel is not None:
+        has_tokens = any((rs.prompt_tokens + rs.completion_tokens) > 0 for rs in report.panel.reviewers)
+        tok_th = "<th scope=\"col\">Tokens (in+out)</th>" if has_tokens else ""
         r_rows = []
         for rs in report.panel.reviewers:
             prov_model = f"{rs.provider}/{rs.model}" if rs.provider else (rs.model or "custom")
             r_sc = f"{rs.overall_score:.2f}" if rs.overall_score is not None else "N/A"
+            tot_tok = rs.prompt_tokens + rs.completion_tokens
+            tok_td = f"<td>{_esc(f'{rs.prompt_tokens:,} + {rs.completion_tokens:,}')}</td>" if has_tokens and tot_tok > 0 else ("<td>—</td>" if has_tokens else "")
             r_rows.append(
                 "<tr>"
                 f"<th scope=\"row\"><code>{_esc(rs.name)}</code></th>"
@@ -239,6 +253,7 @@ def render_report_html(report: EvaluationReport) -> str:
                 f"<td>{_esc(rs.verified_count)}</td>"
                 f"<td>{_esc(rs.quarantined_count)}</td>"
                 f"<td>{_esc(r_sc)}</td>"
+                f"{tok_td}"
                 "</tr>"
             )
         sections.append(
@@ -249,7 +264,7 @@ def render_report_html(report: EvaluationReport) -> str:
             "<th scope=\"col\">Reviewer</th><th scope=\"col\">Provider / Model</th>"
             "<th scope=\"col\">Status</th><th scope=\"col\">Runtime</th>"
             "<th scope=\"col\">Verified</th><th scope=\"col\">Quarantined</th>"
-            "<th scope=\"col\">Score (/10)</th>"
+            f"<th scope=\"col\">Score (/10)</th>{tok_th}"
             "</tr></thead>"
             f"<tbody>{''.join(r_rows)}</tbody></table></div></section>"
         )
@@ -380,6 +395,7 @@ def render_report_html(report: EvaluationReport) -> str:
         pc = report.panel.counts
         panel_banner = (
             f" · Panel: <strong>{_esc(pc['consensus'])}</strong> consensus, "
+            f"<strong>{_esc(pc.get('thematic_consensus', 0))}</strong> thematic, "
             f"<strong>{_esc(pc['disputed'])}</strong> disputed (MU), "
             f"<strong>{_esc(pc['unique'])}</strong> unique "
             f"({_esc(pc['reviewers_succeeded'])}/{_esc(pc['reviewers_total'])} reviewers)"

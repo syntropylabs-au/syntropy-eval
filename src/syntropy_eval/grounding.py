@@ -25,6 +25,8 @@ _TRANSLATION = str.maketrans(
         "\u2014": "-",
         "\u2212": "-",
         "\u00a0": " ",
+        "\u2009": " ",
+        "\u202f": " ",
     }
 )
 
@@ -32,7 +34,7 @@ _INLINE_TS_RE = re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _WS_RE = re.compile(r"\s+")
 _NUM_TOKEN_RE = re.compile(
-    r"(?:p\s*[<>=]\s*0?\.\d+|\$\s*\d[\d,]*(?:\.\d+)?\s*[BMKbmk]?|\b\d[\d,]*(?:\.\d+)?\s*%|\b\d+(?:\.\d+)?\s*[x×]\b|\bn\s*=\s*\d+|\b\d+(?:\.\d+)?)"
+    r"(?:p\s*[<>=]\s*0?\.\d+|\$\s*\d[\d,]*(?:\.\d+)?\s*[BMKbmk]?|\b\d[\d,]*(?:\.\d+)?\s*%|\b\d+(?:\.\d+)?\s*[x×]\b|\bn\s*=\s*\d+|\b\d[\d,]*(?:\.\d+)?)"
 )
 _NUMERIC_CORE_RE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -107,18 +109,54 @@ def locate_verbatim_quote(quote: str, source_text: str) -> tuple[bool, int | Non
     return True, raw_start, raw_end
 
 
+_SCI_MUL_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*[x×]\s*10\^([+-]?\d+)\b")
+_SCI_POW_RE = re.compile(r"\b10\^([+-]?\d+)\b")
+_SCI_EXP_RE = re.compile(r"\b(\d+(?:\.\d+)?)e([+-]?\d+)\b")
+
+
+def _canon_num_str(raw: str) -> str:
+    return raw.rstrip("0").rstrip(".") if "." in raw else raw
+
+
 def extract_significant_numbers(text: str) -> set[str]:
     """Extract normalized quantitative figures that require grounding in source/evidence."""
     norm = re.sub(r"(?<=\d)\u00b7(?=\d)", ".", text.translate(_TRANSLATION)).lower()
     norm = _INLINE_TS_RE.sub(" ", norm)
+    while True:
+        merged = re.sub(r"\b(\d{1,3}(?:\d{3})*) (\d{3})\b", r"\1\2", norm)
+        if merged == norm:
+            break
+        norm = merged
     found: set[str] = set()
+
+    def _absorb_mul(match: re.Match[str]) -> str:
+        coeff = _canon_num_str(match.group(1))
+        exp = str(int(match.group(2)))
+        found.add(f"sci:{coeff}e{exp}")
+        return " "
+
+    def _absorb_pow(match: re.Match[str]) -> str:
+        exp = str(int(match.group(1)))
+        found.add(f"sci:1e{exp}")
+        return " "
+
+    def _absorb_exp(match: re.Match[str]) -> str:
+        coeff = _canon_num_str(match.group(1))
+        exp = str(int(match.group(2)))
+        found.add(f"sci:{coeff}e{exp}")
+        return " "
+
+    norm = _SCI_MUL_RE.sub(_absorb_mul, norm)
+    norm = _SCI_POW_RE.sub(_absorb_pow, norm)
+    norm = _SCI_EXP_RE.sub(_absorb_exp, norm)
+
     for match in _NUM_TOKEN_RE.finditer(norm):
         token = match.group(0).replace(",", "").strip()
         is_special = any(sig in token for sig in ("%", "$", "p", "n=", "n =", "x", "×", "."))
         for num in _NUMERIC_CORE_RE.findall(token):
             val = float(num)
             if is_special or val >= 10.0:
-                found.add(num.rstrip("0").rstrip(".") if "." in num else num)
+                found.add(_canon_num_str(num))
     return found
 
 

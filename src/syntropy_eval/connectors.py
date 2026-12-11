@@ -15,9 +15,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .ingest import ingest_text
-from .models import ParsedDocument
+from .models import ParsedDocument, PrimaryEvidence
 
 _PMC_ID_RE = re.compile(r"^(?:PMC)?(\d+)$", re.IGNORECASE)
+_NCT_ID_RE = re.compile(r"\bNCT\d{8}\b", re.IGNORECASE)
 _YT_PATTERNS = (
     re.compile(r"(?:v=|/v/|/embed/|/live/|/shorts/)([A-Za-z0-9_-]{11})"),
     re.compile(r"youtu\.be/([A-Za-z0-9_-]{11})"),
@@ -520,3 +521,111 @@ def ingest_pdf_file(
     cleaned = _MULTI_NL_RE.sub("\n\n", cleaned).strip() + "\n"
     bounded = budget_document_text(cleaned, max_chars=max_chars)
     return ingest_text(bounded, source_name=pdf_path.name)
+
+
+def extract_nct_ids(text: str, *, max_ids: int = 5) -> list[str]:
+    """Return unique uppercase ClinicalTrials.gov NCT identifiers detected in text."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for match in _NCT_ID_RE.finditer(text or ""):
+        cid = match.group(0).upper()
+        if cid not in seen:
+            seen.add(cid)
+            out.append(cid)
+            if len(out) >= max_ids:
+                break
+    return out
+
+
+def parse_clinicaltrials_study(raw_bytes: bytes, nct_id: str) -> PrimaryEvidence:
+    """Parse ClinicalTrials.gov v2 study JSON into a dense PrimaryEvidence record."""
+    data = json.loads(raw_bytes.decode("utf-8"))
+    proto = data.get("protocolSection") or {}
+    if not isinstance(proto, dict) or not proto:
+        raise ValueError(f"ClinicalTrials.gov payload for {nct_id} missing protocolSection")
+
+    ident = proto.get("identificationModule") or {}
+    status_mod = proto.get("statusModule") or {}
+    design_mod = proto.get("designModule") or {}
+    design_info = design_mod.get("designInfo") or {}
+    masking_info = design_info.get("maskingInfo") or {}
+    enroll = design_mod.get("enrollmentInfo") or {}
+    outcomes_mod = proto.get("outcomesModule") or {}
+    sponsor_mod = proto.get("sponsorCollaboratorsModule") or {}
+
+    canonical_id = str(ident.get("nctId") or nct_id).upper()
+    brief_title = str(ident.get("briefTitle") or canonical_id).strip()
+    overall_status = str(status_mod.get("overallStatus") or "UNKNOWN").strip()
+    start_date = str((status_mod.get("startDateStruct") or {}).get("date") or "").strip()
+    comp_date = str((status_mod.get("completionDateStruct") or {}).get("date") or "").strip()
+    lead_sponsor = str((sponsor_mod.get("leadSponsor") or {}).get("name") or "ClinicalTrials.gov").strip()
+
+    phases = ", ".join(str(p) for p in (design_mod.get("phases") or []) if p) or "N/A"
+    allocation = str(design_info.get("allocation") or "N/A").strip()
+    model = str(design_info.get("interventionModel") or "N/A").strip()
+    masking = str(masking_info.get("masking") or "N/A").strip()
+    who_masked = ", ".join(str(w) for w in (masking_info.get("whoMasked") or []) if w) or "None"
+    enroll_cnt = enroll.get("count")
+    enroll_type = str(enroll.get("type") or "").strip()
+
+    prim_outcomes = outcomes_mod.get("primaryOutcomes") or []
+    outcome_lines: list[str] = []
+    for idx, po in enumerate(prim_outcomes[:3], 1):
+        if not isinstance(po, dict):
+            continue
+        measure = str(po.get("measure") or "").strip()
+        timeframe = str(po.get("timeFrame") or "").strip()
+        desc = _clean_inline_text(str(po.get("description") or ""))
+        part = f"Primary Outcome {idx}: {measure}"
+        if timeframe:
+            part += f" [Time Frame: {timeframe}]"
+        if desc:
+            part += f" — {desc}"
+        outcome_lines.append(part)
+
+    enroll_txt = f"{enroll_cnt} ({enroll_type})" if enroll_cnt is not None else "N/A"
+    excerpt_parts = [
+        f"Registry {canonical_id}: {brief_title}.",
+        f"Status: {overall_status}; Start: {start_date or 'N/A'}; Completion: {comp_date or 'N/A'}.",
+        f"Phases: {phases}; Allocation: {allocation}; Model: {model}; Masking: {masking} ({who_masked}); Enrollment: {enroll_txt}.",
+        *outcome_lines,
+    ]
+    return PrimaryEvidence(
+        id=canonical_id,
+        title=brief_title,
+        source=f"ClinicalTrials.gov ({lead_sponsor})",
+        published_at=start_date or comp_date,
+        excerpt=" ".join(p for p in excerpt_parts if p).strip(),
+        url=f"https://clinicaltrials.gov/study/{canonical_id}",
+    )
+
+
+def fetch_clinicaltrials_evidence(
+    nct_id: str,
+    *,
+    timeout_seconds: int = 20,
+) -> PrimaryEvidence:
+    """Fetch a registered study record from the ClinicalTrials.gov v2 REST API."""
+    clean = nct_id.strip().upper()
+    if not _NCT_ID_RE.fullmatch(clean):
+        raise ValueError(f"Invalid NCT identifier {nct_id!r}; expected e.g. 'NCT03475342'")
+    url = f"https://clinicaltrials.gov/api/v2/studies/{clean}"
+    raw_bytes = _http_get_bytes(url, timeout_seconds=timeout_seconds, max_retries=1)
+    return parse_clinicaltrials_study(raw_bytes, clean)
+
+
+def auto_fetch_trial_evidence(
+    document: ParsedDocument,
+    *,
+    max_trials: int = 5,
+    timeout_seconds: int = 20,
+) -> tuple[PrimaryEvidence, ...]:
+    """Detect NCT trial IDs in document.raw_text and fetch ClinicalTrials.gov v2 records."""
+    nct_ids = extract_nct_ids(document.raw_text, max_ids=max_trials)
+    records: list[PrimaryEvidence] = []
+    for nct_id in nct_ids:
+        try:
+            records.append(fetch_clinicaltrials_evidence(nct_id, timeout_seconds=timeout_seconds))
+        except Exception:
+            continue
+    return tuple(records)

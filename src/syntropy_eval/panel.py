@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -249,10 +250,35 @@ def _dedupe_ordered(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "were", "was", "are",
+        "not", "but", "have", "has", "had", "into", "their", "they", "which", "while",
+        "only", "than", "between", "within", "across", "about", "such", "more", "most",
+        "some", "also", "been", "being", "both", "each", "over", "under", "does", "did",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+
+
+def _theme_tokens(claim: ClaimAudit) -> frozenset[str]:
+    words = _WORD_RE.findall(f"{claim.claim_text} {claim.rationale}".lower())
+    return frozenset(w for w in words if w not in _STOPWORDS)
+
+
+def _token_jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    union = len(a | b)
+    return len(a & b) / union if union else 0.0
+
+
 def _aggregate_cluster(
     panel_claim_id: str,
     criterion_id: str,
     members: list[tuple[str, ClaimAudit]],
+    *,
+    cluster_kind: str = "span",
 ) -> tuple[ClaimAudit, PanelClaimDetail]:
     """Merge a cluster of verified reviewer findings into one panel ClaimAudit + detail."""
     rep_reviewer, rep = max(members, key=lambda pair: len(pair[1].source_quote))
@@ -277,14 +303,20 @@ def _aggregate_cluster(
         mu_enforced = rep.mu_enforced
         rationale = f"[{rep_reviewer}] {rep.rationale}"
     elif len(distinct_verdicts) == 1:
-        panel_status = "consensus"
+        panel_status = "thematic_consensus" if cluster_kind == "thematic" else "consensus"
         effective_verdict = rep.effective_verdict
         proposed_verdict = rep.effective_verdict
         mu_enforced = any(c.mu_enforced for _, c in members)
-        rationale = " | ".join(
-            f"[{r}: {c.effective_verdict}, {c.score:.1f}] {c.rationale}"
-            for r, c in members
-        )
+        if cluster_kind == "thematic":
+            rationale = " | ".join(
+                f"[{r}@{c.quote_start}:{c.quote_end}: {c.effective_verdict}, {c.score:.1f}] {c.rationale}"
+                for r, c in members
+            )
+        else:
+            rationale = " | ".join(
+                f"[{r}: {c.effective_verdict}, {c.score:.1f}] {c.rationale}"
+                for r, c in members
+            )
     else:
         panel_status = "disputed"
         effective_verdict = "mu_unresolved"
@@ -337,6 +369,7 @@ def evaluate_panel(
     evidence: tuple[PrimaryEvidence, ...] = (),
     max_workers: int | None = None,
     overlap_threshold: float = 0.35,
+    thematic_threshold: float = 0.28,
     fail_fast: bool = False,
     mode: str = "panel",
 ) -> EvaluationReport:
@@ -352,7 +385,7 @@ def evaluate_panel(
             raise ValueError(f"Duplicate reviewer name {spec.name!r}")
         seen_names.add(spec.name)
 
-    def _run_one(spec: ReviewerSpec) -> tuple[EvaluationReport, float]:
+    def _run_one(spec: ReviewerSpec) -> tuple[EvaluationReport, float, int, int]:
         t0 = time.monotonic()
         rep = evaluate_document(
             document,
@@ -361,13 +394,19 @@ def evaluate_panel(
             evidence=evidence,
             judge=spec.judge,
         )
-        return rep, round(time.monotonic() - t0, 2)
+        usage = getattr(spec.judge, "last_usage", None) or {}
+        return (
+            rep,
+            round(time.monotonic() - t0, 2),
+            int(usage.get("prompt_tokens") or 0),
+            int(usage.get("completion_tokens") or 0),
+        )
 
     worker_count = max_workers if max_workers is not None else min(len(reviewers), 8)
-    raw_results: dict[str, tuple[EvaluationReport | None, float, str | None]] = {}
+    raw_results: dict[str, tuple[EvaluationReport | None, float, str | None, int, int]] = {}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, worker_count)) as pool:
-        future_map: dict[concurrent.futures.Future[tuple[EvaluationReport, float]], ReviewerSpec] = {}
+        future_map: dict[concurrent.futures.Future[tuple[EvaluationReport, float, int, int]], ReviewerSpec] = {}
         start_times: dict[str, float] = {}
         for spec in reviewers:
             start_times[spec.name] = time.monotonic()
@@ -377,19 +416,19 @@ def evaluate_panel(
         for fut in concurrent.futures.as_completed(future_map):
             spec = future_map[fut]
             try:
-                rep, elapsed = fut.result()
-                raw_results[spec.name] = (rep, elapsed, None)
+                rep, elapsed, p_tok, c_tok = fut.result()
+                raw_results[spec.name] = (rep, elapsed, None, p_tok, c_tok)
             except Exception as exc:
                 if fail_fast:
                     raise
                 elapsed = round(time.monotonic() - start_times[spec.name], 2)
-                raw_results[spec.name] = (None, elapsed, f"{type(exc).__name__}: {exc}")
+                raw_results[spec.name] = (None, elapsed, f"{type(exc).__name__}: {exc}", 0, 0)
 
     reviewer_summaries: list[ReviewerSummary] = []
     succeeded: list[tuple[int, ReviewerSpec, EvaluationReport]] = []
 
     for idx, spec in enumerate(reviewers):
-        rep, elapsed, err = raw_results[spec.name]
+        rep, elapsed, err, p_tok, c_tok = raw_results[spec.name]
         if rep is None:
             reviewer_summaries.append(
                 ReviewerSummary(
@@ -402,6 +441,8 @@ def evaluate_panel(
                     quarantined_count=0,
                     overall_score=None,
                     error=err,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
                 )
             )
         else:
@@ -416,6 +457,8 @@ def evaluate_panel(
                     quarantined_count=rep.counts["quarantined"],
                     overall_score=rep.overall_score,
                     error=None,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
                 )
             )
             succeeded.append((idx, spec, rep))
@@ -466,10 +509,39 @@ def evaluate_panel(
             else:
                 clusters.append([(r_name, claim)])
 
-        for cluster in clusters:
+        # Pass 2: link remaining single-reviewer clusters from distinct reviewers
+        # sharing identical effective_verdict and thematic claim/rationale overlap.
+        cluster_kinds = ["span" for _ in clusters]
+        if thematic_threshold > 0:
+            merged_indices: set[int] = set()
+            for i in range(len(clusters)):
+                if i in merged_indices or len(clusters[i]) != 1:
+                    continue
+                r_a, c_a = clusters[i][0]
+                tokens_a = _theme_tokens(c_a)
+                best_j = -1
+                best_sim = 0.0
+                for j in range(i + 1, len(clusters)):
+                    if j in merged_indices or len(clusters[j]) != 1:
+                        continue
+                    r_b, c_b = clusters[j][0]
+                    if r_b == r_a or c_b.effective_verdict != c_a.effective_verdict:
+                        continue
+                    sim = _token_jaccard(tokens_a, _theme_tokens(c_b))
+                    if sim >= thematic_threshold and sim > best_sim:
+                        best_sim = sim
+                        best_j = j
+                if best_j >= 0:
+                    clusters[i].append(clusters[best_j][0])
+                    cluster_kinds[i] = "thematic"
+                    merged_indices.add(best_j)
+            clusters = [c for idx, c in enumerate(clusters) if idx not in merged_indices]
+            cluster_kinds = [k for idx, k in enumerate(cluster_kinds) if idx not in merged_indices]
+
+        for cluster, kind in zip(clusters, cluster_kinds):
             pid = f"P{panel_idx:02d}"
             panel_idx += 1
-            merged_claim, detail = _aggregate_cluster(pid, crit.id, cluster)
+            merged_claim, detail = _aggregate_cluster(pid, crit.id, cluster, cluster_kind=kind)
             panel_audits.append(merged_claim)
             panel_details.append(detail)
 
@@ -496,6 +568,7 @@ def evaluate_panel(
         "reviewers_succeeded": sum(1 for s in reviewer_summaries if s.status == "ok"),
         "reviewers_failed": sum(1 for s in reviewer_summaries if s.status == "error"),
         "consensus": sum(1 for d in panel_details if d.panel_status == "consensus"),
+        "thematic_consensus": sum(1 for d in panel_details if d.panel_status == "thematic_consensus"),
         "disputed": sum(1 for d in panel_details if d.panel_status == "disputed"),
         "unique": sum(1 for d in panel_details if d.panel_status == "unique"),
     }

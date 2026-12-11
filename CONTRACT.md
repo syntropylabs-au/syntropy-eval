@@ -21,7 +21,7 @@ This document locks the v1.0 schema, verification invariants, and CLI contract f
    - Every evaluation output directory produces `report.json`, `report.md`, `report.html`, `CLAIM-MAP.md`, and `SHA256SUMS`, verifiable offline via `syntropy-eval verify-report <out_dir>`.
 5. **Parallel Multi-Reviewer Panel Mode (`evaluate_panel` / `panel`):**
    - Multiple reviewer backends execute concurrently, but every reviewer's findings must pass independently through `verify_claim()` before any panel aggregation occurs.
-   - Verified findings within the same criterion sharing character span overlap (`>= overlap_threshold`, default `0.35`) cluster together: matching effective verdicts merge as `consensus`, single-reviewer verified findings remain `unique`, and divergent effective verdicts across reviewers are marked `disputed` and automatically escalated to `mu_unresolved` (`mu_enforced=True`) with disagreement metadata preserved.
+   - Verified findings within the same criterion sharing character span overlap (`>= overlap_threshold`, default `0.35`) cluster together: matching effective verdicts merge as `consensus`, single-reviewer verified findings remain `unique`, and divergent effective verdicts across reviewers are marked `disputed` and automatically escalated to `mu_unresolved` (`mu_enforced=True`) with disagreement metadata preserved. Remaining single-reviewer findings across distinct reviewers with matching `effective_verdict` and high lexical claim/rationale overlap (`>= thematic_threshold`, default `0.28`) link into `thematic_consensus` while preserving both verified source quotes.
 
 ## 2. Rubric Schema (YAML)
 
@@ -44,9 +44,10 @@ Top-level required keys:
 
 ```bash
 syntropy-eval validate-rubric <rubric.yaml>
-syntropy-eval run (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot] [--max-chars 60000]
-syntropy-eval panel (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] (--panel-config <panel.json> | --panel-findings <findings.json>) --out-dir <dir> [--per-criterion | --single-shot] [--overlap-threshold 0.35] [--max-workers N] [--max-chars 60000] [--fail-fast]
+syntropy-eval run (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] [--verify-trials] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot] [--max-chars 60000]
+syntropy-eval panel (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] [--verify-trials] (--panel-config <panel.json> | --panel-findings <findings.json>) --out-dir <dir> [--per-criterion | --single-shot] [--overlap-threshold 0.35] [--max-workers N] [--max-chars 60000] [--fail-fast]
 syntropy-eval verify-report <out-dir>
+syntropy-eval serve [--host 127.0.0.1] [--port 8765] [--runs-dir out/workbench] [--rubrics-dir rubrics]
 ```
 
 All commands exit `0` on valid verification and non-zero (`1` or `2`) on validation failure, tamper detection, or unverified report structure.

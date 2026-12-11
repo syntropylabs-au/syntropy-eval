@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .connectors import (
     DEFAULT_MAX_CHARS,
+    auto_fetch_trial_evidence,
     budget_document_text,
     fetch_pmc_document,
     fetch_youtube_transcript,
@@ -17,10 +18,11 @@ from .connectors import (
 )
 from .evaluator import evaluate_document, findings_from_dicts, load_primary_evidence
 from .ingest import ingest_file, ingest_text
-from .models import ParsedDocument
+from .models import ParsedDocument, PrimaryEvidence
 from .panel import evaluate_panel, load_panel_config, load_panel_findings
 from .report import verify_report_dir, write_report_bundle
 from .rubric import load_rubric
+from .server import create_workbench_server
 
 
 def _cmd_validate_rubric(args: argparse.Namespace) -> int:
@@ -54,6 +56,29 @@ def _add_source_arguments(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_MAX_CHARS,
         help=f"Maximum document character budget before section-prioritized truncation (default: {DEFAULT_MAX_CHARS}).",
     )
+    parser.add_argument(
+        "--verify-trials",
+        action="store_true",
+        default=False,
+        help="Auto-detect NCT trial IDs in the document and attach ClinicalTrials.gov v2 registry records as primary evidence.",
+    )
+
+
+def _merge_trial_evidence(
+    base_evidence: tuple[PrimaryEvidence, ...],
+    doc: ParsedDocument,
+    verify_trials: bool,
+) -> tuple[PrimaryEvidence, ...]:
+    if not verify_trials:
+        return base_evidence
+    auto_ev = auto_fetch_trial_evidence(doc)
+    merged: list[PrimaryEvidence] = list(base_evidence)
+    seen = {ev.id for ev in merged}
+    for ev in auto_ev:
+        if ev.id not in seen:
+            seen.add(ev.id)
+            merged.append(ev)
+    return tuple(merged)
 
 
 def _load_source_document(args: argparse.Namespace) -> ParsedDocument:
@@ -97,7 +122,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     rubric = load_rubric(args.rubric)
-    evidence = load_primary_evidence(args.evidence) if args.evidence else ()
+    base_ev = load_primary_evidence(args.evidence) if args.evidence else ()
+    evidence = _merge_trial_evidence(base_ev, doc, bool(args.verify_trials))
 
     raw_findings = None
     if args.findings:
@@ -142,7 +168,8 @@ def _cmd_panel(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     rubric = load_rubric(args.rubric)
-    evidence = load_primary_evidence(args.evidence) if args.evidence else ()
+    base_ev = load_primary_evidence(args.evidence) if args.evidence else ()
+    evidence = _merge_trial_evidence(base_ev, doc, bool(args.verify_trials))
 
     if args.panel_config:
         reviewers = load_panel_config(args.panel_config, per_criterion=args.per_criterion)
@@ -181,6 +208,23 @@ def _cmd_verify_report(args: argparse.Namespace) -> int:
     ok, errors = verify_report_dir(args.out_dir)
     print(json.dumps({"ok": ok, "errors": errors}))
     return 0 if ok else 1
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    srv = create_workbench_server(
+        host=args.host,
+        port=int(args.port),
+        runs_dir=args.runs_dir,
+        rubrics_dir=args.rubrics_dir,
+    )
+    print(f"syntropy-eval workbench listening at http://{args.host}:{srv.server_address[1]}/", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -275,6 +319,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify-report", help="Verify report SHA256SUMS and CLAIM-MAP integrity.")
     p_ver.add_argument("out_dir", help="Report output directory.")
     p_ver.set_defaults(func=_cmd_verify_report)
+
+    p_srv = sub.add_parser("serve", help="Start local browser workbench UI for interactive verified audits.")
+    p_srv.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    p_srv.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
+    p_srv.add_argument("--runs-dir", default="out/workbench", help="Directory for saved audit bundles.")
+    p_srv.add_argument("--rubrics-dir", default=None, help="Optional directory containing YAML rubrics.")
+    p_srv.set_defaults(func=_cmd_serve)
 
     return parser
 
