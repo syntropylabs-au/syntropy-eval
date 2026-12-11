@@ -1,10 +1,10 @@
 # `syntropy-eval`
 
-**Open-core, evidence-grounded rubric evaluation and `MU` claim-verification engine for biomedical science, policy analysis, and high-stakes review.**
+**Evidence-grounded rubric evaluation and `MU` claim-verification engine for biomedical science, policy analysis, and high-stakes review.**
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/syntropylabs-au/syntropy-eval/blob/main/notebooks/syntropy_eval_quickstart.ipynb)
 
-Developed by **[Syntropy Labs](https://syntropylabs.com.au)** ([Andrew Sutherland, PhD](https://github.com/andrewprsutherland)) · Licensed under **Apache-2.0**.
+Maintained by **[Andrew Sutherland, PhD](https://github.com/andrewprsutherland)** ([Syntropy Labs](https://syntropylabs.com.au)) · Licensed under **Apache-2.0**.
 
 ---
 
@@ -57,7 +57,7 @@ PYTHONPATH=src python3 -m syntropy_eval.cli verify-report out/biomedical
 
 ---
 
-## Included Open-Core Rubric Packs
+## Included Rubric Packs
 
 | Rubric Pack | Domain | Highlights |
 | :--- | :--- | :--- |
@@ -73,6 +73,6 @@ Both bundled worked examples demonstrate passing verified critiques, enforced `m
 
 ---
 
-## Open-Core Architecture Boundary
+## Extensibility
 
-`syntropy-eval` publishes the deterministic grounding engine, rubric validator, `CLAIM-MAP` receipt generator, and starter open-core rubrics under `Apache-2.0`. Institutional compliance packs (e.g., NHMRC/NIH grant review, Australian AEC 3Rs ethics, OGTR/IBC biosafety), live literature/government connectors, and private hosted zero-retention workflows live separately in Syntropy Labs' private commercial stack.
+Any domain workflow that evaluates structured documents against explicit criteria (e.g., grant review, ethics/biosafety pre-checks, clinical trial appraisal, or policy audits) can be added as a standalone YAML rubric pack conforming to [CONTRACT.md](CONTRACT.md) without modifying core engine code.

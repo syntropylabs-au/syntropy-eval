@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "syntropy-eval"
 version = "0.1.0"
-description = "Open-core evidence-grounded rubric evaluation and MU claim verification engine for science, policy, and high-stakes review."
+description = "Evidence-grounded rubric evaluation and MU claim verification engine for biomedical science, policy analysis, and high-stakes review."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
