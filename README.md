@@ -55,6 +55,22 @@ PYTHONPATH=src python3 -m syntropy_eval.cli run \
 PYTHONPATH=src python3 -m syntropy_eval.cli verify-report out/biomedical
 ```
 
+### CLI judge backend (`v0.6.0`)
+
+Use `--backend cli` to run an audit through a command that reads the prompt from stdin and emits findings JSON. Replace `reviewer-wrapper` with your command.
+
+```bash
+syntropy-eval run \
+  --input examples/biomedical_manuscript/manuscript.md \
+  --rubric rubrics/manuscript_peer_review.yaml \
+  --backend cli --cli-cmd 'reviewer-wrapper --format json' \
+  --out-dir out/cli_audit
+```
+
+Set `SYNTROPY_EVAL_CLI_CMD` to supply the command through the environment. The backend uses stdout or a file passed as `{output_file}` in the command arguments. Use `{model}` with `SYNTROPY_EVAL_MODEL` to pass a model name. `--cli-timeout` sets the timeout per attempt, and `--single-shot` evaluates all criteria with one prompt.
+
+Python callers can pass `SubprocessCLIBackend(command=[...])` to `evaluate_document(..., mode="llm", judge=...)`. Panel configs accept `"provider": "cli"` reviewers alongside HTTP reviewers, with the command as a string or argument list. See [panel_cli.example.json](examples/panel_cli.example.json).
+
 ### Direct Real-World Ingestion (`v0.4.0`–`v0.5.0` Connectors)
 Point `syntropy-eval` (`run` or `panel`) directly at PubMed Central open-access papers (Europe PMC XML + NCBI `efetch` XML + NCBI BioC JSON), YouTube interviews (pure-stdlib Android timedtext XML + `.vtt`/`.srt` parser), or local PDFs (`pdftotext`/`pypdf`), optionally cross-referencing NCT IDs against the ClinicalTrials.gov v2 API (`--verify-trials`), and outputting `report.html` alongside Markdown/JSON receipts:
 
@@ -168,6 +184,7 @@ PYTHONPATH=src python3 -m syntropy_eval.cli serve --port 8765
 ```
 
 - Exposes `/api/meta` (available rubrics and backend status without exposing environment secrets), `/api/audit` (runs single-model or panel audits across PMC IDs, YouTube URLs, or pasted text with optional `--verify-trials`), and path-traversal-guarded `/runs/<run-id>/report.html` outputs.
+- In `v0.6.0`, the workbench validates loopback hosts and POST origins, checks audit JSON requests, and caps body read time and concurrent audits. It reserves a unique directory for each run and discovers all five bundled rubrics in wheel installs. Custom endpoints use `SYNTROPY_EVAL_BASE_URL` and `SYNTROPY_EVAL_MODEL` when request values are omitted.
 
 ---
 

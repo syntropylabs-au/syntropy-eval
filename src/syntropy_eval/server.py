@@ -13,6 +13,9 @@ from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socket import timeout as SocketTimeout
+from threading import BoundedSemaphore, Lock
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
@@ -32,8 +35,14 @@ from .panel import evaluate_panel, make_openai_compatible_reviewer
 from .report import ARTIFACT_FILES, verify_report_dir, write_report_bundle
 from .rubric import load_rubric
 
-_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_MAX_RUN_ID_LENGTH = 80
+_RUN_ID_RE = re.compile(rf"[A-Za-z0-9_-]{{1,{_MAX_RUN_ID_LENGTH}}}")
+_RUN_ALLOCATION_LOCK = Lock()
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_LOOPBACK_HOST_RE = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?", re.IGNORECASE)
+_MAX_REQUEST_BYTES = 15 * 1024 * 1024
+_BODY_READ_TIMEOUT_SECONDS = 10
+_MAX_CONCURRENT_AUDITS = 4
 _CONTENT_TYPES = {
     "report.html": "text/html; charset=utf-8",
     "report.md": "text/markdown; charset=utf-8",
@@ -44,15 +53,13 @@ _CONTENT_TYPES = {
 
 
 def default_rubrics_dir() -> Path:
-    """Resolve bundled rubrics directory adjacent to source checkout or package root."""
-    pkg_parent = Path(__file__).resolve().parent.parent.parent
-    candidate = pkg_parent / "rubrics"
-    if candidate.is_dir():
-        return candidate
-    cwd_candidate = Path.cwd() / "rubrics"
-    if cwd_candidate.is_dir():
-        return cwd_candidate
-    return pkg_parent
+    """Resolve rubric files in a source checkout or installed package."""
+    package_dir = Path(__file__).resolve().parent
+    checkout_dir = package_dir.parent.parent
+    for candidate in (checkout_dir / "rubrics", package_dir / "rubrics", Path.cwd() / "rubrics"):
+        if candidate.is_dir():
+            return candidate
+    return checkout_dir
 
 
 def _list_rubrics(rubrics_dir: Path) -> list[dict[str, Any]]:
@@ -82,7 +89,7 @@ def _list_saved_runs(runs_dir: Path, *, limit: int = 25) -> list[dict[str, Any]]
         return []
     runs: list[dict[str, Any]] = []
     for entry in sorted(runs_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if not entry.is_dir() or not _RUN_ID_RE.match(entry.name):
+        if not entry.is_dir() or not _RUN_ID_RE.fullmatch(entry.name):
             continue
         rep_path = entry / "report.json"
         if not rep_path.exists():
@@ -122,6 +129,32 @@ def _env_key_status() -> dict[str, bool]:
 def _slugify(value: str) -> str:
     cleaned = _SAFE_SLUG_RE.sub("-", value.lower()).strip("-")
     return (cleaned[:32] or "audit").strip("-")
+
+
+def _reserve_run_dir(runs_dir: Path, source_name: str, rubric_id: str) -> Path:
+    with _RUN_ALLOCATION_LOCK:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        base_id = f"{stamp}_{_slugify(source_name)}_{_slugify(rubric_id)}"
+        attempt = 1
+        while True:
+            suffix = f"-{attempt}" if attempt > 1 else ""
+            run_id = base_id[: _MAX_RUN_ID_LENGTH - len(suffix)] + suffix
+            out_dir = runs_dir / run_id
+            try:
+                out_dir.mkdir(exist_ok=False)
+            except FileExistsError:
+                attempt += 1
+            else:
+                return out_dir
+
+
+def _loopback_authority(value: str) -> tuple[str, int] | None:
+    match = _LOOPBACK_HOST_RE.fullmatch(value)
+    if match is None:
+        return None
+    host, port_text = match.groups()
+    port = int(port_text) if port_text is not None else 80
+    return (host.lower(), port) if port <= 65535 else None
 
 
 def _ingest_workbench_source(
@@ -533,10 +566,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         *args: Any,
         rubrics_dir: Path,
         runs_dir: Path,
+        audit_slots: BoundedSemaphore,
         **kwargs: Any,
     ) -> None:
         self.rubrics_dir = rubrics_dir
         self.runs_dir = runs_dir
+        self.audit_slots = audit_slots
         super().__init__(*args, **kwargs)
 
     def log_message(self, format: str, *args: Any) -> None:  # pragma: no cover
@@ -556,6 +591,25 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8",
             (json.dumps(payload, indent=2) + "\n").encode("utf-8"),
         )
+
+    def _send_json_error(self, status: int, message: str) -> None:
+        self._send_json(status, {"ok": False, "error": message})
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        hosts = self.headers.get_all("Host", [])
+        authority = _loopback_authority(hosts[0]) if len(hosts) == 1 else None
+        if authority is None:
+            self._send_json_error(HTTPStatus.FORBIDDEN, "Host must be a loopback address.")
+            return False
+        origins = self.headers.get_all("Origin", [])
+        if self.command == "POST" and origins:
+            scheme, _, origin_host = origins[0].partition("://")
+            if len(origins) != 1 or scheme.lower() != "http" or _loopback_authority(origin_host) != authority:
+                self._send_json_error(HTTPStatus.FORBIDDEN, "Origin must match the workbench's loopback address.")
+                return False
+        return True
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -583,7 +637,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
                 return
             run_id, fname = parts
-            if not _RUN_ID_RE.match(run_id) or fname not in ARTIFACT_FILES + ("SHA256SUMS",):
+            if not _RUN_ID_RE.fullmatch(run_id) or fname not in ARTIFACT_FILES + ("SHA256SUMS",):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid artifact path"})
                 return
             target = (self.runs_dir / run_id / fname).resolve()
@@ -600,22 +654,71 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path != "/api/audit":
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown route"})
+            self._send_json_error(HTTPStatus.NOT_FOUND, "Unknown route")
             return
 
-        length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0 or length > 15 * 1024 * 1024:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"ok": False, "error": "Request body missing or exceeds 15 MiB limit."},
-            )
+        content_types = self.headers.get_all("Content-Type", [])
+        if len(content_types) != 1 or content_types[0].partition(";")[0].strip().lower() != "application/json":
+            self._send_json_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json.")
+            return
+
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or re.fullmatch(r"[0-9]+", lengths[0]) is None:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Content-Length must be a non-negative integer.")
             return
         try:
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            length = int(lengths[0])
+        except ValueError:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length.")
             return
+        if length <= 0 or length > _MAX_REQUEST_BYTES:
+            self._send_json_error(
+                HTTPStatus.BAD_REQUEST,
+                "Request body missing or exceeds 15 MiB limit.",
+            )
+            return
+        if not self.audit_slots.acquire(blocking=False):
+            self._send_json_error(HTTPStatus.TOO_MANY_REQUESTS, "The workbench is busy. Try again shortly.")
+            return
+        try:
+            body = self._read_audit_body(length)
+            if body is not None:
+                self._run_audit(body)
+        finally:
+            self.audit_slots.release()
 
+    def _read_audit_body(self, length: int) -> dict[str, Any] | None:
+        deadline = monotonic() + _BODY_READ_TIMEOUT_SECONDS
+        previous_timeout = self.request.gettimeout()
+        raw = bytearray()
+        try:
+            while len(raw) < length:
+                remaining_time = deadline - monotonic()
+                if remaining_time <= 0:
+                    raise SocketTimeout
+                self.request.settimeout(remaining_time)
+                chunk = self.rfile.read1(min(length - len(raw), 65536))
+                if not chunk:
+                    self._send_json_error(HTTPStatus.BAD_REQUEST, "Request body ended before Content-Length.")
+                    return None
+                raw.extend(chunk)
+        except SocketTimeout:
+            self._send_json_error(HTTPStatus.REQUEST_TIMEOUT, "Timed out reading the request body.")
+            return None
+        finally:
+            self.request.settimeout(previous_timeout)
+
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, f"Invalid JSON: {exc}")
+            return None
+        if not isinstance(body, dict):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Request body must be a JSON object.")
+            return None
+        return body
+
+    def _run_audit(self, body: dict[str, Any]) -> None:
         rubric_id = str(body.get("rubric_id") or "").strip()
         rubrics = {r["id"]: Path(r["path"]) for r in _list_rubrics(self.rubrics_dir)}
         if rubric_id not in rubrics:
@@ -669,7 +772,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 report = evaluate_document(doc, rubric, mode="offline", evidence=evidence)
             elif mode == "llm":
                 if keys["custom_key_set"]:
-                    spec = make_openai_compatible_reviewer("llm", provider="custom")
+                    spec = make_openai_compatible_reviewer(
+                        "llm",
+                        provider="custom",
+                        model=str(body.get("model") or ""),
+                        base_url=str(body.get("base_url") or ""),
+                    )
                 elif keys["openai_key_set"]:
                     spec = make_openai_compatible_reviewer("gpt", provider="openai")
                 else:
@@ -685,15 +793,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
             return
 
-        self.runs_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        base_id = f"{stamp}_{_slugify(doc.source_name)}_{_slugify(rubric.id)}"
-        run_id = base_id
-        suffix = 2
-        while (self.runs_dir / run_id).exists():
-            run_id = f"{base_id}_{suffix}"
-            suffix += 1
-        out_dir = self.runs_dir / run_id
+        out_dir = _reserve_run_dir(self.runs_dir, doc.source_name, rubric.id)
+        run_id = out_dir.name
         write_report_bundle(report, out_dir)
         ok, errs = verify_report_dir(out_dir)
 
@@ -730,5 +831,6 @@ def create_workbench_server(
         _WorkbenchHandler,
         rubrics_dir=resolved_rubrics,
         runs_dir=resolved_runs,
+        audit_slots=BoundedSemaphore(_MAX_CONCURRENT_AUDITS),
     )
     return ThreadingHTTPServer((host, port), handler_cls)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from .connectors import (
     ingest_pdf_file,
     parse_subtitle_text,
 )
-from .evaluator import evaluate_document, findings_from_dicts, load_primary_evidence
+from .evaluator import SubprocessCLIBackend, evaluate_document, findings_from_dicts, load_primary_evidence
 from .ingest import ingest_file, ingest_text
 from .models import ParsedDocument, PrimaryEvidence
 from .panel import evaluate_panel, load_panel_config, load_panel_findings
@@ -116,6 +117,23 @@ def _load_source_document(args: argparse.Namespace) -> ParsedDocument:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    judge = None
+    if args.backend == "cli":
+        command = args.cli_cmd or os.environ.get("SYNTROPY_EVAL_CLI_CMD")
+        if not command:
+            print("Use --cli-cmd or set SYNTROPY_EVAL_CLI_CMD when selecting the CLI backend.", file=sys.stderr)
+            return 2
+        try:
+            judge = SubprocessCLIBackend(
+                command=command,
+                model=os.environ.get("SYNTROPY_EVAL_MODEL"),
+                timeout_seconds=args.cli_timeout,
+                per_criterion=args.per_criterion,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
     try:
         doc = _load_source_document(args)
     except ValueError as exc:
@@ -131,14 +149,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
         items = raw_json["findings"] if isinstance(raw_json, dict) and "findings" in raw_json else raw_json
         raw_findings = findings_from_dicts(items)
 
-    report = evaluate_document(
-        doc,
-        rubric,
-        mode=args.mode,
-        evidence=evidence,
-        findings=raw_findings,
-        per_criterion=args.per_criterion,
-    )
+    try:
+        report = evaluate_document(
+            doc,
+            rubric,
+            mode=args.mode if args.backend == "auto" else "llm",
+            evidence=evidence,
+            findings=raw_findings,
+            judge=judge,
+            per_criterion=args.per_criterion,
+        )
+    except (RuntimeError, ValueError) as exc:
+        if judge is None:
+            raise
+        print(str(exc), file=sys.stderr)
+        return 1
     paths = write_report_bundle(report, args.out_dir)
     print(
         json.dumps(
@@ -251,6 +276,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Evaluation mode (default: offline).",
     )
     p_run.add_argument(
+        "--backend",
+        choices=("auto", "http", "cli"),
+        default="auto",
+        help="Judge backend. Auto follows --mode. Selecting http or cli enables the judge.",
+    )
+    p_run.add_argument("--cli-cmd", help="Judge command (defaults to SYNTROPY_EVAL_CLI_CMD).")
+    p_run.add_argument(
+        "--cli-timeout", type=int, default=240, help="CLI timeout per attempt in seconds (default: 240)."
+    )
+    p_run.add_argument(
         "--per-criterion",
         dest="per_criterion",
         action="store_true",
@@ -275,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_panel.add_argument(
         "--panel-config",
         default=None,
-        help="Path to panel reviewer configuration JSON file (live endpoints).",
+        help="Path to JSON configuration for HTTP or CLI panel reviewers.",
     )
     p_panel.add_argument(
         "--panel-findings",

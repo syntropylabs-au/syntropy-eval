@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from syntropy_eval.cli import main
 
@@ -13,6 +19,43 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_run_cli_backend_without_llm_mode(self) -> None:
+        script = """
+import json
+import sys
+
+data = json.loads(sys.stdin.read().splitlines()[-1])
+criterion = data["rubric"]["criteria"][0]
+print(json.dumps({"findings": [{
+    "criterion_id": criterion["id"],
+    "claim_id": "CLI-CLAIM",
+    "claim_text": "The document describes a controlled study.",
+    "source_quote": data["document_text"].splitlines()[0],
+}]}))
+"""
+        command = shlex.join([sys.executable, "-c", script])
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "study.md"
+            source.write_text("This document describes a controlled study.\n", encoding="utf-8")
+            bundle = Path(tmp) / "bundle"
+            args = [
+                "run", "--input", str(source),
+                "--rubric", str(ROOT / "rubrics/journal_club_appraisal.yaml"),
+                "--out-dir", str(bundle), "--backend", "cli", "--single-shot",
+            ]
+            with patch.dict(os.environ, {"SYNTROPY_EVAL_CLI_CMD": "unused-executable"}):
+                self.assertEqual(main([*args, "--cli-cmd", command]), 0)
+            self.assertEqual(main(["verify-report", str(bundle)]), 0)
+            report = json.loads((bundle / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["claims"][0]["claim_id"], "CLI-CLAIM")
+            self.assertEqual(report["counts"]["verified"], 1)
+
+            with patch.dict(os.environ, {"SYNTROPY_EVAL_CLI_CMD": command}):
+                self.assertEqual(main(args), 0)
+            with patch.dict(os.environ, {"SYNTROPY_EVAL_CLI_CMD": ""}), redirect_stderr(StringIO()) as err:
+                self.assertEqual(main(args), 2)
+                self.assertIn("--cli-cmd", err.getvalue())
+
     def test_biomedical_manuscript_demo_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "bio_out"

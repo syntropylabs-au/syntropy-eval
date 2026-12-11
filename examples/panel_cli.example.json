@@ -1,0 +1,20 @@
+{
+  "reviewers": [
+    {
+      "name": "reviewer-a",
+      "provider": "cli",
+      "command": ["reviewer-wrapper", "--format", "json"],
+      "model": "reviewer-model",
+      "timeout_seconds": 240,
+      "per_criterion": true,
+      "criterion_workers": 2
+    },
+    {
+      "name": "reviewer-b",
+      "provider": "cli",
+      "command": "alternate-reviewer-wrapper --model {model} --output {output_file}",
+      "model": "alternate-reviewer-model",
+      "per_criterion": false
+    }
+  ]
+}

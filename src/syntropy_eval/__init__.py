@@ -10,7 +10,7 @@ from .connectors import (
     ingest_pdf_file,
     parse_subtitle_text,
 )
-from .evaluator import OpenAICompatibleJudge, evaluate_document
+from .evaluator import OpenAICompatibleJudge, SubprocessCLIBackend, evaluate_document
 from .grounding import verify_claim
 from .ingest import ingest_file, ingest_text
 from .models import (
@@ -36,13 +36,14 @@ from .panel import (
     evaluate_panel,
     load_panel_config,
     load_panel_findings,
+    make_cli_reviewer,
     make_openai_compatible_reviewer,
 )
 from .report import render_report_html, verify_report_dir, write_report_bundle
 from .rubric import load_rubric, validate_rubric
 from .server import create_workbench_server
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "__version__",
@@ -63,6 +64,7 @@ __all__ = [
     "EvaluationReport",
     "ReviewerSpec",
     "FixtureJudge",
+    "make_cli_reviewer",
     "make_openai_compatible_reviewer",
     "load_panel_config",
     "load_panel_findings",
@@ -81,6 +83,7 @@ __all__ = [
     "validate_rubric",
     "verify_claim",
     "OpenAICompatibleJudge",
+    "SubprocessCLIBackend",
     "evaluate_document",
     "render_report_html",
     "write_report_bundle",

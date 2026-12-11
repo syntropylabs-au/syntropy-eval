@@ -1,0 +1,50 @@
+id: manuscript_peer_review
+version: "1.0.0"
+domain: biomedical
+title: Biomedical Manuscript Peer Review
+description: Structured peer-review rubric auditing biological rigor, controls, statistics, data-to-claim alignment, and explicit MU boundaries.
+criteria:
+  - id: unmet_need_novelty
+    title: Novelty & Unmet Scientific Question
+    weight: 1.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Evaluates whether the manuscript clearly defines the biological knowledge gap and compares fairly against prior work.
+    guidance:
+      - Check whether prior state of the art is cited with specific mechanistic distinctions.
+      - Flag broad clinical novelty claims not supported by cited background.
+  - id: experimental_design_controls
+    title: Experimental Design & Controls
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Audits inclusion of positive, negative, vehicle, and isotype controls plus randomization and blinding.
+    guidance:
+      - Verify whether blinding and randomization are explicitly stated or missing.
+      - Check that causal claims rely on appropriate perturbation controls rather than correlation alone.
+  - id: replicates_statistical_rigor
+    title: Replicates, Power & Statistical Rigor
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Distinguishes biological vs technical replicates, sample size justification, multiple-testing correction, and exact test reporting.
+    guidance:
+      - Flag technical pseudoreplication presented as independent biological n.
+      - Require exact sample sizes, variance metrics, and multiple-comparison adjustments.
+  - id: claim_to_data_alignment
+    title: Data-to-Claim Alignment
+    weight: 2.5
+    check_type: claim_vs_evidence
+    requires_primary_evidence: false
+    description: Audits whether Discussion and Abstract conclusions stay strictly bounded by the observed Results data.
+    guidance:
+      - Catch extrapolation from in vitro or acute animal models directly to clinical efficacy.
+      - Match numerical effect sizes and p-values between Results and Discussion.
+  - id: limitations_mu_boundaries
+    title: Limitations & Explicit MU Boundaries
+    weight: 1.5
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Ensures unresolved experimental variables, missing validation cohorts, or unmeasured confounders are explicitly surfaced as MU.
+    guidance:
+      - Mark missing power calculations, blinding status, or unmeasured off-target effects as mu_unresolved.

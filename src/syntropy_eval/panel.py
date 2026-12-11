@@ -9,11 +9,12 @@ import re
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .evaluator import (
     JudgeBackend,
     OpenAICompatibleJudge,
+    SubprocessCLIBackend,
     VERSION,
     evaluate_document,
     findings_from_dicts,
@@ -50,7 +51,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "default_api_key": "ollama",
     },
     "custom": {
-        "base_url": "https://api.openai.com/v1",
+        "base_url": "",
         "default_model": "gpt-4.1-mini",
         "api_key_envs": ("SYNTROPY_EVAL_API_KEY",),
     },
@@ -115,8 +116,16 @@ def make_openai_compatible_reviewer(
     if not resolved_key:
         resolved_key = str(preset.get("default_api_key", ""))
 
-    resolved_model = (model or "").strip() or str(preset["default_model"])
-    resolved_base_url = (base_url or "").strip() or str(preset["base_url"])
+    resolved_model = (model or "").strip()
+    resolved_base_url = (base_url or "").strip()
+    if provider == "custom":
+        resolved_model = resolved_model or os.environ.get("SYNTROPY_EVAL_MODEL", "").strip()
+        resolved_base_url = resolved_base_url or os.environ.get("SYNTROPY_EVAL_BASE_URL", "").strip()
+        if not resolved_base_url:
+            raise ValueError("Custom reviewer requires a base_url or SYNTROPY_EVAL_BASE_URL")
+
+    resolved_model = resolved_model or str(preset["default_model"])
+    resolved_base_url = resolved_base_url or str(preset["base_url"])
 
     judge = OpenAICompatibleJudge(
         api_key=resolved_key,
@@ -132,6 +141,32 @@ def make_openai_compatible_reviewer(
         model=resolved_model,
         provider=provider,
     )
+
+
+def make_cli_reviewer(
+    name: str,
+    *,
+    command: Sequence[str] | str,
+    model: str | None = None,
+    timeout_seconds: int | None = None,
+    per_criterion: bool = True,
+    criterion_workers: int | None = None,
+    cwd: str | None = None,
+    extra_env: Mapping[str, str] | None = None,
+) -> ReviewerSpec:
+    """Construct a named reviewer backed by a local CLI command."""
+    if not name or not name.strip():
+        raise ValueError("Reviewer name must be non-empty")
+    judge = SubprocessCLIBackend(
+        command=command,
+        model=model,
+        timeout_seconds=240 if timeout_seconds is None else timeout_seconds,
+        per_criterion=per_criterion,
+        criterion_workers=2 if criterion_workers is None else criterion_workers,
+        cwd=cwd,
+        extra_env=extra_env,
+    )
+    return ReviewerSpec(name=name.strip(), judge=judge, model=judge.model or "", provider="cli")
 
 
 def load_panel_config(
@@ -157,21 +192,41 @@ def load_panel_config(
             raise ValueError(f"Duplicate reviewer name {name!r} in panel config")
         seen_names.add(name)
 
+        provider = str(item.get("provider") or "custom")
+        reviewer_per_criterion = bool(item.get("per_criterion", per_criterion))
+        timeout = item.get("timeout_seconds")
+        workers = item.get("criterion_workers")
+        timeout_seconds = int(timeout) if timeout is not None else None
+        criterion_workers = int(workers) if workers is not None else None
+        if provider == "cli" or item.get("backend") == "cli":
+            command = item.get("command")
+            if not isinstance(command, (str, list)):
+                raise ValueError(f"CLI reviewer {name!r} requires a command string or list")
+            specs.append(
+                make_cli_reviewer(
+                    name,
+                    command=command,
+                    model=item.get("model"),
+                    timeout_seconds=timeout_seconds,
+                    per_criterion=reviewer_per_criterion,
+                    criterion_workers=criterion_workers,
+                    cwd=item.get("cwd"),
+                    extra_env=item.get("env"),
+                )
+            )
+            continue
+
         specs.append(
             make_openai_compatible_reviewer(
                 name,
-                provider=str(item.get("provider") or "custom"),
+                provider=provider,
                 model=item.get("model"),
                 base_url=item.get("base_url"),
                 api_key=item.get("api_key"),
                 api_key_env=item.get("api_key_env"),
-                timeout_seconds=int(item["timeout_seconds"])
-                if item.get("timeout_seconds") is not None
-                else None,
-                per_criterion=bool(item.get("per_criterion", per_criterion)),
-                criterion_workers=int(item["criterion_workers"])
-                if item.get("criterion_workers") is not None
-                else None,
+                timeout_seconds=timeout_seconds,
+                per_criterion=reviewer_per_criterion,
+                criterion_workers=criterion_workers,
             )
         )
     return specs
@@ -519,8 +574,7 @@ def evaluate_panel(
                     continue
                 r_a, c_a = clusters[i][0]
                 tokens_a = _theme_tokens(c_a)
-                best_j = -1
-                best_sim = 0.0
+                matches: list[tuple[float, int]] = []
                 for j in range(i + 1, len(clusters)):
                     if j in merged_indices or len(clusters[j]) != 1:
                         continue
@@ -528,13 +582,18 @@ def evaluate_panel(
                     if r_b == r_a or c_b.effective_verdict != c_a.effective_verdict:
                         continue
                     sim = _token_jaccard(tokens_a, _theme_tokens(c_b))
-                    if sim >= thematic_threshold and sim > best_sim:
-                        best_sim = sim
-                        best_j = j
-                if best_j >= 0:
-                    clusters[i].append(clusters[best_j][0])
+                    if sim >= thematic_threshold:
+                        matches.append((-sim, j))
+
+                included_reviewers = {r_a}
+                for _, j in sorted(matches):
+                    r_b, c_b = clusters[j][0]
+                    if r_b in included_reviewers:
+                        continue
+                    clusters[i].append((r_b, c_b))
+                    included_reviewers.add(r_b)
                     cluster_kinds[i] = "thematic"
-                    merged_indices.add(best_j)
+                    merged_indices.add(j)
             clusters = [c for idx, c in enumerate(clusters) if idx not in merged_indices]
             cluster_kinds = [k for idx, k in enumerate(cluster_kinds) if idx not in merged_indices]
 

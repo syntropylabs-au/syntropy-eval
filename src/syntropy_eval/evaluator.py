@@ -6,13 +6,18 @@ import concurrent.futures
 import json
 import os
 import re
+import shlex
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 
 from .grounding import verify_claim
 from .models import (
@@ -26,7 +31,7 @@ from .models import (
     RubricPack,
 )
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 class JudgeBackend(Protocol):
@@ -76,6 +81,101 @@ def _dedupe_claim_ids(findings: list[RawClaimFinding]) -> list[RawClaimFinding]:
             used.add(cid)
             out.append(f)
     return out
+
+
+def _build_system_prompt(criteria: tuple[RubricCriterion, ...]) -> str:
+    target_ids = ", ".join(c.id for c in criteria)
+    schema_example = {
+        "findings": [
+            {
+                "criterion_id": criteria[0].id,
+                "claim_id": "C01",
+                "claim_text": "Concise claim audited against the rubric criterion.",
+                "source_quote": "Exact verbatim substring (>= 20 chars) copied strictly from document_text.",
+                "proposed_verdict": "supported",
+                "rationale": "Neutral justification citing ONLY numbers present in document_text or cited primary_evidence.",
+                "score": 8.0,
+                "evidence_ids": [],
+                "evidence_quote": "",
+                "missing_evidence_fields": [],
+            }
+        ]
+    }
+    return (
+        f"You are a strict evidence-grounded audit engine. Audit the target criterion IDs ({target_ids}) "
+        "and return 1 to 2 concrete findings per target criterion (never return an empty 'findings' list "
+        "when document_text contains relevant claims, methods, or omissions). "
+        "Return ONLY a JSON object with a top-level 'findings' list matching this schema:\n"
+        f"{json.dumps(schema_example)}\n"
+        "Rules: "
+        "(1) Copy 'source_quote' VERBATIM (>= 20 chars exact substring) ONLY from document_text — "
+        "NEVER copy text from primary_evidence into 'source_quote'. "
+        "(2) 'proposed_verdict' MUST be one of: supported, partially_supported, contradicted, mu_unresolved. "
+        "(3) If required evidence, controls, statistical power, or budget costings are absent or contested, "
+        "set 'proposed_verdict' to 'mu_unresolved' and list missing items in 'missing_evidence_fields'. "
+        "(4) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
+        "'excerpt'; otherwise set 'evidence_quote' to \"\". "
+        "(5) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
+        "that do not appear in document_text or cited primary_evidence."
+    )
+
+
+def _build_user_prompt(
+    document: ParsedDocument,
+    rubric: RubricPack,
+    criteria: tuple[RubricCriterion, ...],
+    evidence: tuple[PrimaryEvidence, ...],
+) -> str:
+    criteria_block = [
+        {
+            "id": c.id,
+            "title": c.title,
+            "check_type": c.check_type,
+            "requires_primary_evidence": c.requires_primary_evidence,
+            "description": c.description,
+            "guidance": list(c.guidance),
+        }
+        for c in criteria
+    ]
+    evidence_block = [
+        {
+            "id": ev.id,
+            "title": ev.title,
+            "source": ev.source,
+            "published_at": ev.published_at,
+            "excerpt": ev.excerpt,
+        }
+        for ev in evidence
+    ]
+    return json.dumps(
+        {
+            "rubric": {"id": rubric.id, "title": rubric.title, "criteria": criteria_block},
+            "primary_evidence": evidence_block,
+            "document_text": document.raw_text,
+        }
+    )
+
+
+def _propose_by_criterion(
+    criteria: tuple[RubricCriterion, ...],
+    propose: Callable[[tuple[RubricCriterion, ...]], list[RawClaimFinding]],
+    *,
+    per_criterion: bool,
+    criterion_workers: int,
+) -> list[RawClaimFinding]:
+    if not criteria:
+        return []
+    if not per_criterion or len(criteria) == 1:
+        return _dedupe_claim_ids(propose(criteria))
+
+    groups = [(criterion,) for criterion in criteria]
+    workers = max(1, min(criterion_workers, len(groups)))
+    if workers == 1:
+        return _dedupe_claim_ids([finding for group in groups for finding in propose(group)])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return _dedupe_claim_ids(
+            [finding for findings in pool.map(propose, groups) for finding in findings]
+        )
 
 
 class OpenAICompatibleJudge:
@@ -130,74 +230,14 @@ class OpenAICompatibleJudge:
         criteria: tuple[RubricCriterion, ...],
         evidence: tuple[PrimaryEvidence, ...],
     ) -> list[RawClaimFinding]:
-        criteria_block = [
-            {
-                "id": c.id,
-                "title": c.title,
-                "check_type": c.check_type,
-                "requires_primary_evidence": c.requires_primary_evidence,
-                "description": c.description,
-                "guidance": list(c.guidance),
-            }
-            for c in criteria
-        ]
-        evidence_block = [
-            {
-                "id": ev.id,
-                "title": ev.title,
-                "source": ev.source,
-                "published_at": ev.published_at,
-                "excerpt": ev.excerpt,
-            }
-            for ev in evidence
-        ]
-        target_ids = ", ".join(c.id for c in criteria)
-        schema_example = {
-            "findings": [
-                {
-                    "criterion_id": criteria[0].id,
-                    "claim_id": "C01",
-                    "claim_text": "Concise claim audited against the rubric criterion.",
-                    "source_quote": "Exact verbatim substring (>= 20 chars) copied strictly from document_text.",
-                    "proposed_verdict": "supported",
-                    "rationale": "Neutral justification citing ONLY numbers present in document_text or cited primary_evidence.",
-                    "score": 8.0,
-                    "evidence_ids": [],
-                    "evidence_quote": "",
-                    "missing_evidence_fields": [],
-                }
-            ]
-        }
-        system_msg = (
-            f"You are a strict evidence-grounded audit engine. Audit the target criterion IDs ({target_ids}) "
-            "and return 1 to 2 concrete findings per target criterion (never return an empty 'findings' list "
-            "when document_text contains relevant claims, methods, or omissions). "
-            "Return ONLY a JSON object with a top-level 'findings' list matching this schema:\n"
-            f"{json.dumps(schema_example)}\n"
-            "Rules: "
-            "(1) Copy 'source_quote' VERBATIM (>= 20 chars exact substring) ONLY from document_text — "
-            "NEVER copy text from primary_evidence into 'source_quote'. "
-            "(2) 'proposed_verdict' MUST be one of: supported, partially_supported, contradicted, mu_unresolved. "
-            "(3) If required evidence, controls, statistical power, or budget costings are absent or contested, "
-            "set 'proposed_verdict' to 'mu_unresolved' and list missing items in 'missing_evidence_fields'. "
-            "(4) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
-            "'excerpt'; otherwise set 'evidence_quote' to \"\". "
-            "(5) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
-            "that do not appear in document_text or cited primary_evidence."
-        )
-        user_payload = {
-            "rubric": {"id": rubric.id, "title": rubric.title, "criteria": criteria_block},
-            "primary_evidence": evidence_block,
-            "document_text": document.raw_text,
-        }
         body = json.dumps(
             {
                 "model": self.model,
                 "temperature": 0.1,
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": system_msg},
-                    {"role": "user", "content": json.dumps(user_payload)},
+                    {"role": "system", "content": _build_system_prompt(criteria)},
+                    {"role": "user", "content": _build_user_prompt(document, rubric, criteria, evidence)},
                 ],
             }
         ).encode("utf-8")
@@ -250,32 +290,138 @@ class OpenAICompatibleJudge:
             )
         with self._usage_lock:
             self.last_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-        if not self.per_criterion or len(rubric.criteria) <= 1:
-            return _dedupe_claim_ids(
-                self._propose_for_criteria(document, rubric, rubric.criteria, evidence)
+        return _propose_by_criterion(
+            rubric.criteria,
+            lambda criteria: self._propose_for_criteria(document, rubric, criteria, evidence),
+            per_criterion=self.per_criterion,
+            criterion_workers=self.criterion_workers,
+        )
+
+
+class _CLIUsage(TypedDict):
+    calls: int
+    prompt_chars: int
+    output_chars: int
+    duration_s: float
+    backend: str
+
+
+class SubprocessCLIBackend:
+    """Run a judge command with a UTF-8 prompt on stdin and read its JSON findings."""
+
+    _EMPTY_USAGE: _CLIUsage = {
+        "calls": 0,
+        "prompt_chars": 0,
+        "output_chars": 0,
+        "duration_s": 0.0,
+        "backend": "cli",
+    }
+
+    def __init__(
+        self,
+        *,
+        command: Sequence[str] | str,
+        model: str | None = None,
+        timeout_seconds: int = 240,
+        per_criterion: bool = True,
+        criterion_workers: int = 2,
+        max_retries: int = 1,
+        cwd: str | None = None,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.command = tuple(shlex.split(command) if isinstance(command, str) else command)
+        if not self.command or not self.command[0]:
+            raise ValueError("CLI judge command is required.")
+        if any(not isinstance(arg, str) for arg in self.command):
+            raise ValueError("CLI judge command arguments must be strings.")
+        if timeout_seconds <= 0:
+            raise ValueError("CLI judge timeout must be positive.")
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.per_criterion = per_criterion
+        self.criterion_workers = criterion_workers
+        self.max_retries = max(0, max_retries)
+        self.cwd = cwd
+        self.extra_env = dict(extra_env) if extra_env is not None else None
+        self.last_usage = self._EMPTY_USAGE.copy()
+
+    def _run_command(self, prompt: str) -> str:
+        use_output_file = any("{output_file}" in arg for arg in self.command)
+        with tempfile.TemporaryDirectory() if use_output_file else nullcontext() as directory:
+            output_file = Path(directory) / "findings.json" if directory is not None else None
+            command = [arg.replace("{model}", self.model or "") for arg in self.command]
+            if output_file is not None:
+                output_file.touch()
+                command = [arg.replace("{output_file}", str(output_file)) for arg in command]
+            result = subprocess.run(
+                command,
+                input=prompt,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=self.timeout_seconds,
+                cwd=self.cwd,
+                env=None if self.extra_env is None else {**os.environ, **self.extra_env},
+                check=True,
             )
-        workers = max(1, min(self.criterion_workers, len(rubric.criteria)))
-        if workers == 1:
-            collected: list[RawClaimFinding] = []
-            for criterion in rubric.criteria:
-                collected.extend(
-                    self._propose_for_criteria(document, rubric, (criterion,), evidence)
-                )
-            return _dedupe_claim_ids(collected)
+            if output_file is not None and output_file.exists():
+                content = output_file.read_text(encoding="utf-8")
+                if content.strip():
+                    return content
+            return result.stdout
 
-        per_crit_results: list[list[RawClaimFinding]] = [[] for _ in rubric.criteria]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            future_to_idx = {
-                pool.submit(
-                    self._propose_for_criteria, document, rubric, (criterion,), evidence
-                ): idx
-                for idx, criterion in enumerate(rubric.criteria)
-            }
-            for fut in concurrent.futures.as_completed(future_to_idx):
-                per_crit_results[future_to_idx[fut]] = fut.result()
+    def propose_findings(
+        self,
+        document: ParsedDocument,
+        rubric: RubricPack,
+        evidence: tuple[PrimaryEvidence, ...],
+    ) -> list[RawClaimFinding]:
+        started = time.monotonic()
+        usage = self._EMPTY_USAGE.copy()
+        usage_lock = threading.Lock()
 
-        collected = [f for items in per_crit_results for f in items]
-        return _dedupe_claim_ids(collected)
+        def propose(criteria: tuple[RubricCriterion, ...]) -> list[RawClaimFinding]:
+            prompt = (
+                f"{_build_system_prompt(criteria)}\n\n"
+                f"{_build_user_prompt(document, rubric, criteria, evidence)}"
+            )
+            for attempt in range(self.max_retries + 1):
+                output = ""
+                try:
+                    output = self._run_command(prompt)
+                except subprocess.CalledProcessError as exc:
+                    if attempt == self.max_retries:
+                        raise RuntimeError(f"CLI judge exited with status {exc.returncode}.") from None
+                except subprocess.TimeoutExpired:
+                    if attempt == self.max_retries:
+                        raise RuntimeError(
+                            f"CLI judge timed out after {self.timeout_seconds} seconds."
+                        ) from None
+                except OSError as exc:
+                    raise RuntimeError(f"CLI judge command could not run ({exc.strerror}).") from None
+                except UnicodeError:
+                    raise RuntimeError("CLI judge could not exchange UTF-8 text.") from None
+                else:
+                    break
+                finally:
+                    with usage_lock:
+                        usage["calls"] += 1
+                        usage["prompt_chars"] += len(prompt)
+                        usage["output_chars"] += len(output)
+            try:
+                return findings_from_dicts(_parse_llm_json(output))
+            except (TypeError, ValueError):
+                raise RuntimeError("CLI judge returned invalid findings JSON.") from None
+
+        try:
+            return _propose_by_criterion(
+                rubric.criteria,
+                propose,
+                per_criterion=self.per_criterion,
+                criterion_workers=self.criterion_workers,
+            )
+        finally:
+            usage["duration_s"] = time.monotonic() - started
+            self.last_usage = usage
 
 
 def load_primary_evidence(path: str | Path | None) -> tuple[PrimaryEvidence, ...]:

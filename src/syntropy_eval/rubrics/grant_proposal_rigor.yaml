@@ -1,0 +1,49 @@
+id: grant_proposal_rigor
+version: "1.0.0"
+domain: general
+title: Scientific Grant Proposal Rigor & Feasibility Audit
+description: Domain-agnostic evaluation of scientific proposals for falsifiable hypotheses, experimental controls, statistical power, milestone realism, and explicit MU risk bounds.
+criteria:
+  - id: unmet_need_hypothesis_falsifiability
+    title: Unmet Need & Falsifiable Hypothesis Framing
+    weight: 2.0
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Audits whether prior literature bottlenecks are grounded accurately and specific aims test falsifiable, mechanistic hypotheses.
+    guidance:
+      - Distinguish clearly articulated falsifiable predictions from descriptive or confirmatory aims.
+      - Flag vague claims of paradigm novelty lacking quantitative or mechanistic grounding in prior evidence.
+  - id: experimental_design_controls_rigor
+    title: Experimental Design, Controls & Orthogonality
+    weight: 2.5
+    check_type: text_rigor
+    requires_primary_evidence: false
+    description: Audits inclusion of positive/negative/vehicle/isotype controls, randomization, blinding, sex/strain balance, and orthogonal validation assays.
+    guidance:
+      - Verify explicit plans for randomization, blinding, positive/negative controls, and independent orthogonal confirmation.
+      - Flag single-assay dependencies or absence of randomization/blinding safeguards.
+  - id: statistical_power_feasibility
+    title: Sample Size Justification & Statistical Power Feasibility
+    weight: 2.0
+    check_type: denominator_check
+    requires_primary_evidence: false
+    description: Evaluates explicit effect-size assumptions, variance estimates, biological vs technical unit distinction, and multiplicity control across aims.
+    guidance:
+      - Require explicit effect sizes, variance assumptions, target alpha/power, and clear separation of biological vs technical replicates.
+      - Mark feasibility as mu_unresolved when sample sizes are asserted without variance or attrition justification.
+  - id: milestones_risk_mitigation
+    title: Aim Dependencies, Milestones & Alternative Pathways
+    weight: 2.0
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Checks whether quantitative go/no-go criteria, timeline dependencies, and contingency plans exist if primary hypotheses fail.
+    guidance:
+      - Verify concrete go/no-go decision thresholds and independent failure modes rather than sequential Aim 2 dependence on Aim 1 success.
+  - id: limitations_mu_assumptions
+    title: Model Assumptions & Explicit MU Risk Boundaries
+    weight: 1.5
+    check_type: uncertainty_mu
+    requires_primary_evidence: false
+    description: Ensures translational gaps, reagent bottlenecks, and unvalidated model assumptions are surfaced transparently as unresolved uncertainty.
+    guidance:
+      - Require honest scoping of preclinical-to-human limits, assay cross-reactivity risks, and unmeasured confounders.

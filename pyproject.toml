@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "syntropy-eval"
-version = "0.5.0"
+version = "0.6.0"
 description = "Evidence-grounded rubric evaluation and MU claim verification engine for biomedical science, policy analysis, and high-stakes review."
 readme = "README.md"
 license = "Apache-2.0"
@@ -41,6 +41,9 @@ syntropy-eval = "syntropy_eval.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+syntropy_eval = ["rubrics/*.yaml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

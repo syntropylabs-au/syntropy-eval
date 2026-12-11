@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import sys
 import tempfile
 import threading
 import time
@@ -19,6 +21,7 @@ from syntropy_eval.panel import (
     ReviewerSpec,
     evaluate_panel,
     load_panel_config,
+    make_cli_reviewer,
     make_openai_compatible_reviewer,
 )
 from syntropy_eval.rubric import load_rubric
@@ -213,6 +216,32 @@ class PanelTests(unittest.TestCase):
             loaded = load_panel_config(ROOT / "examples/panel_gpt_gemini.example.json")
             self.assertEqual([s.name for s in loaded], ["gpt", "gemini"])
 
+    def test_custom_provider_uses_explicit_or_environment_configuration(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "SYNTROPY_EVAL_API_KEY": "test-key",
+                "SYNTROPY_EVAL_BASE_URL": "https://reviewer.example/v1",
+                "SYNTROPY_EVAL_MODEL": "env-model",
+            },
+            clear=True,
+        ):
+            configured = make_openai_compatible_reviewer("custom", provider="custom")
+            self.assertEqual(configured.judge.base_url, "https://reviewer.example/v1")
+            self.assertEqual(configured.model, "env-model")
+            explicit = make_openai_compatible_reviewer(
+                "custom", provider="custom", base_url="https://override.example/v1", model="explicit-model"
+            )
+            self.assertEqual(explicit.judge.base_url, "https://override.example/v1")
+            self.assertEqual(explicit.model, "explicit-model")
+            openai = make_openai_compatible_reviewer("openai", provider="openai")
+            self.assertEqual(openai.judge.base_url, "https://api.openai.com/v1")
+            self.assertEqual(openai.model, "gpt-4.1")
+
+        with patch.dict(os.environ, {"SYNTROPY_EVAL_API_KEY": "test-key"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "Custom reviewer requires a base_url"):
+                make_openai_compatible_reviewer("custom", provider="custom")
+
     def test_cli_panel_offline_end_to_end_and_tamper_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "panel_out"
@@ -261,6 +290,77 @@ class PanelTests(unittest.TestCase):
 
             (out_dir / "CLAIM-MAP.md").write_text("tampered\n", encoding="utf-8")
             self.assertEqual(main(["verify-report", str(out_dir)]), 1)
+
+    def test_panel_config_runs_local_cli_reviewers(self) -> None:
+        quote = "No isotype IgG control arm was included in this study, and blinding was omitted."
+        findings = [
+            {
+                "criterion_id": "experimental_design_controls",
+                "claim_id": "C01",
+                "claim_text": "Methods omit isotype control and blinding.",
+                "source_quote": quote,
+                "proposed_verdict": "supported",
+                "rationale": "The document explicitly describes both omissions.",
+                "score": 9.0,
+            }
+        ]
+        script = (
+            "import json, os, pathlib, sys\n"
+            "assert pathlib.Path('manuscript.md').is_file()\n"
+            "assert os.environ['REVIEWER_TEST_MODE'] == 'offline'\n"
+            "assert sys.stdin.read().strip()\n"
+            f"print(json.dumps({{'findings': {findings!r}}}))\n"
+        )
+        command = [sys.executable, "-c", script]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "manuscript.md"
+            source.write_text(quote, encoding="utf-8")
+            options = {
+                "timeout_seconds": 10,
+                "per_criterion": False,
+                "criterion_workers": 1,
+                "cwd": str(folder),
+                "env": {"REVIEWER_TEST_MODE": "offline"},
+            }
+            config = folder / "panel.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "reviewers": [
+                            dict(options, name="first", provider="cli", command=command, model="test-model"),
+                            dict(options, name="second", backend="cli", command=shlex.join(command)),
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            reviewers = load_panel_config(config)
+            self.assertEqual([spec.provider for spec in reviewers], ["cli", "cli"])
+            self.assertEqual(reviewers[0].model, "test-model")
+            with self.assertRaisesRegex(ValueError, "name must be non-empty"):
+                make_cli_reviewer(" ", command=command)
+
+            out_dir = folder / "report"
+            self.assertEqual(
+                main(
+                    [
+                        "panel",
+                        "--input",
+                        str(source),
+                        "--rubric",
+                        str(ROOT / "rubrics/manuscript_peer_review.yaml"),
+                        "--panel-config",
+                        str(config),
+                        "--out-dir",
+                        str(out_dir),
+                    ]
+                ),
+                0,
+            )
+            report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["panel"]["counts"]["consensus"], 1)
+            self.assertEqual([r["status"] for r in report["panel"]["reviewers"]], ["ok", "ok"])
 
     def test_report_html_escapes_script_payloads(self) -> None:
         from syntropy_eval.report import render_report_html
@@ -339,6 +439,40 @@ class PanelTests(unittest.TestCase):
         self.assertIn("[THEMATIC CONSENSUS: gpt, gemini]", md)
         self.assertIn("1200+350", md)
         self.assertIn("THEMATIC_CONSENSUS: gpt, gemini", html_doc)
+
+    def test_thematic_consensus_includes_three_distinct_reviewers(self) -> None:
+        quotes = [
+            "Identical treatment packs were labeled by the statistician.",
+            "Investigators remained masked throughout outcome assessment.",
+            "Randomized allocations were stored in numbered envelopes.",
+            "Treatment assignments remained confidential during data entry.",
+        ]
+        doc = ingest_text("\n".join(quotes), source_name="rct.md")
+        findings = [
+            RawClaimFinding(
+                criterion_id="experimental_design_controls",
+                claim_id=f"C{idx}",
+                claim_text="Independent allocation concealment and masked outcome assessment.",
+                source_quote=quote,
+                proposed_verdict="supported",
+                rationale="Independent allocation concealment maintained investigator masking.",
+                score=9.0,
+            )
+            for idx, quote in enumerate(quotes)
+        ]
+        report = evaluate_panel(
+            doc,
+            self.rubric,
+            [
+                ReviewerSpec("first", FixtureJudge([findings[0], findings[3]])),
+                ReviewerSpec("second", FixtureJudge([findings[1]])),
+                ReviewerSpec("third", FixtureJudge([findings[2]])),
+            ],
+        )
+        assert report.panel is not None
+        self.assertEqual(report.panel.counts["thematic_consensus"], 1)
+        self.assertEqual(report.panel.counts["unique"], 1)
+        self.assertEqual(report.panel.panel_claims[0].reviewers, ("first", "second", "third"))
 
 
 if __name__ == "__main__":
