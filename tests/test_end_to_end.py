@@ -156,6 +156,89 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(claim_ids, ["C01", "C02", "C03", "C04"])
         self.assertEqual(report.counts["verified"], 4)
 
+    def test_parallel_per_criterion_speed_and_transient_retry(self) -> None:
+        import io
+        import time
+        import urllib.error
+        from unittest.mock import patch
+
+        from syntropy_eval.evaluator import OpenAICompatibleJudge, evaluate_document
+        from syntropy_eval.ingest import ingest_text
+        from syntropy_eval.rubric import load_rubric
+
+        doc = ingest_text(
+            "No isotype IgG control arm was included in this study.\n"
+            "Statistical power justification and animal randomization logs were not reported.\n",
+            source_name="paper.md",
+        )
+        rubric = load_rubric(ROOT / "rubrics/journal_club_appraisal.yaml")
+
+        attempts = {"count": 0}
+
+        class _FakeResp:
+            def __init__(self, body: str) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=180):
+            payload = json.loads(req.data.decode("utf-8"))
+            user_data = json.loads(payload["messages"][1]["content"])
+            crit_id = user_data["rubric"]["criteria"][0]["id"]
+            if crit_id == rubric.criteria[0].id:
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise urllib.error.HTTPError(
+                        req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"rate limit")
+                    )
+            time.sleep(0.1)
+            body = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "findings": [
+                                            {
+                                                "criterion_id": crit_id,
+                                                "claim_id": "C01",
+                                                "claim_text": f"Audited {crit_id}",
+                                                "source_quote": "No isotype IgG control arm was included in this study.",
+                                                "proposed_verdict": "supported",
+                                                "rationale": "Explicit omission in text.",
+                                                "score": 7.0,
+                                            }
+                                        ]
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+            return _FakeResp(body)
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch("time.sleep"):
+            t0 = time.monotonic()
+            judge = OpenAICompatibleJudge(
+                api_key="dummy", per_criterion=True, criterion_workers=4, max_retries=2
+            )
+            report = evaluate_document(doc, rubric, mode="llm", judge=judge)
+            elapsed = time.monotonic() - t0
+
+        self.assertLess(elapsed, 0.30)
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual([c.criterion_id for c in report.claims], [c.id for c in rubric.criteria])
+        self.assertEqual(report.counts["verified"], len(rubric.criteria))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ This document locks the v1.0 schema, verification invariants, and CLI contract f
    - If `missing_evidence_fields` is non-empty, or if a criterion with `requires_primary_evidence: true` lacks a matching primary evidence record, any conclusive verdict (`supported` / `contradicted`) is automatically downgraded to `mu_unresolved` (`mu_enforced=True`).
 4. **Zero-Dependency Core & Cryptographic Receipts:**
    - The core library and CLI run strictly on Python `>=3.10` standard library with offline deterministic execution (`--mode offline`).
-   - Every evaluation output directory produces `report.json`, `report.md`, `CLAIM-MAP.md`, and `SHA256SUMS`, verifiable offline via `syntropy-eval verify-report <out_dir>`.
+   - Every evaluation output directory produces `report.json`, `report.md`, `report.html`, `CLAIM-MAP.md`, and `SHA256SUMS`, verifiable offline via `syntropy-eval verify-report <out_dir>`.
 5. **Parallel Multi-Reviewer Panel Mode (`evaluate_panel` / `panel`):**
    - Multiple reviewer backends execute concurrently, but every reviewer's findings must pass independently through `verify_claim()` before any panel aggregation occurs.
    - Verified findings within the same criterion sharing character span overlap (`>= overlap_threshold`, default `0.35`) cluster together: matching effective verdicts merge as `consensus`, single-reviewer verified findings remain `unique`, and divergent effective verdicts across reviewers are marked `disputed` and automatically escalated to `mu_unresolved` (`mu_enforced=True`) with disagreement metadata preserved.
@@ -44,8 +44,8 @@ Top-level required keys:
 
 ```bash
 syntropy-eval validate-rubric <rubric.yaml>
-syntropy-eval run --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot]
-syntropy-eval panel --input <doc.md> --rubric <rubric.yaml> [--evidence <sources.json>] (--panel-config <panel.json> | --panel-findings <findings.json>) --out-dir <dir> [--per-criterion | --single-shot] [--overlap-threshold 0.35] [--max-workers N] [--fail-fast]
+syntropy-eval run (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] [--findings <findings.json>] --out-dir <dir> [--mode offline|llm] [--per-criterion | --single-shot] [--max-chars 60000]
+syntropy-eval panel (--input <doc> | --pmc-id <PMCID> | --youtube-url <url> | --pdf <file.pdf>) --rubric <rubric.yaml> [--evidence <sources.json>] (--panel-config <panel.json> | --panel-findings <findings.json>) --out-dir <dir> [--per-criterion | --single-shot] [--overlap-threshold 0.35] [--max-workers N] [--max-chars 60000] [--fail-fast]
 syntropy-eval verify-report <out-dir>
 ```
 

@@ -23,6 +23,7 @@ _TRANSLATION = str.maketrans(
         "\u201d": '"',
         "\u2013": "-",
         "\u2014": "-",
+        "\u2212": "-",
         "\u00a0": " ",
     }
 )
@@ -59,6 +60,8 @@ def normalize_with_index_map(text: str) -> tuple[str, list[int]]:
             continue
 
         ch = raw[i].translate(_TRANSLATION)
+        if ch == "\u00b7" and i > 0 and i + 1 < len(raw) and raw[i - 1].isdigit() and raw[i + 1].isdigit():
+            ch = "."
         if ch in ("*", "`", "_"):
             i += 1
             continue
@@ -106,7 +109,7 @@ def locate_verbatim_quote(quote: str, source_text: str) -> tuple[bool, int | Non
 
 def extract_significant_numbers(text: str) -> set[str]:
     """Extract normalized quantitative figures that require grounding in source/evidence."""
-    norm = text.translate(_TRANSLATION).lower()
+    norm = re.sub(r"(?<=\d)\u00b7(?=\d)", ".", text.translate(_TRANSLATION)).lower()
     norm = _INLINE_TS_RE.sub(" ", norm)
     found: set[str] = set()
     for match in _NUM_TOKEN_RE.finditer(norm):
@@ -140,7 +143,9 @@ def verify_claim(
     for ev_id in finding.evidence_ids:
         ev = evidence_lookup.get(ev_id)
         if ev is not None:
-            cited_evidence_texts.append(f"{ev.title}\n{ev.source}\n{ev.excerpt}")
+            cited_evidence_texts.append(
+                f"{ev.title}\n{ev.source}\n{ev.published_at}\n{ev.excerpt}"
+            )
 
     evidence_ok = True
     if finding.evidence_quote.strip():

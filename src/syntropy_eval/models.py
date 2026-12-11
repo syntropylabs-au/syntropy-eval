@@ -199,18 +199,42 @@ class PanelClaimDetail:
 
 
 @dataclass(frozen=True)
+class CriterionReviewerComparison:
+    """Per-criterion score and verdict alignment across succeeded panel reviewers."""
+
+    criterion_id: str
+    title: str
+    reviewer_scores: dict[str, float | None]
+    reviewer_verdicts: dict[str, tuple[str, ...]]
+    score_spread: float | None
+    agreement: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "criterion_id": self.criterion_id,
+            "title": self.title,
+            "reviewer_scores": dict(self.reviewer_scores),
+            "reviewer_verdicts": {k: list(v) for k, v in self.reviewer_verdicts.items()},
+            "score_spread": self.score_spread,
+            "agreement": self.agreement,
+        }
+
+
+@dataclass(frozen=True)
 class PanelSummary:
     """Parallel panel metadata summarizing participating reviewers and claim agreement."""
 
     reviewers: tuple[ReviewerSummary, ...]
     panel_claims: tuple[PanelClaimDetail, ...]
     counts: dict[str, int]
+    criterion_comparisons: tuple[CriterionReviewerComparison, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "reviewers": [r.to_dict() for r in self.reviewers],
             "panel_claims": [c.to_dict() for c in self.panel_claims],
             "counts": dict(self.counts),
+            "criterion_comparisons": [c.to_dict() for c in self.criterion_comparisons],
         }
 
 

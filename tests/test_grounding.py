@@ -116,6 +116,61 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(audit.effective_verdict, "supported")
         self.assertTrue(audit.evidence_verified)
 
+    def test_published_at_year_in_evidence_passes_while_fabricated_number_fails(self) -> None:
+        ev = {
+            "EV-2": PrimaryEvidence(
+                id="EV-2",
+                title="Budget Baseline",
+                source="Treasury Release",
+                published_at="2026-12-01",
+                excerpt="Primary baseline states a 42.5% reduction across $12.5M-$15.0M.",
+            )
+        }
+        valid_year = RawClaimFinding(
+            criterion_id="fidelity",
+            claim_id="Q-YEAR-OK",
+            claim_text="Treated mice showed 42.5% reduction per 2026 baseline.",
+            source_quote="Treated mice showed a 42.5% reduction in score (n = 12, p = 0.004).",
+            proposed_verdict="supported",
+            rationale="2026 Treasury Release cites $12.5M-$15.0M and 42.5% reduction.",
+            score=9.0,
+            evidence_ids=("EV-2",),
+            evidence_quote="Primary baseline states a 42.5% reduction across $12.5M-$15.0M.",
+        )
+        ok_audit = verify_claim(valid_year, self.doc, self.crit_ev, ev)
+        self.assertFalse(ok_audit.quarantined)
+
+        bad_year = RawClaimFinding(
+            criterion_id="fidelity",
+            claim_id="Q-YEAR-BAD",
+            claim_text="Treated mice showed 42.5% reduction per 2029 baseline.",
+            source_quote="Treated mice showed a 42.5% reduction in score (n = 12, p = 0.004).",
+            proposed_verdict="supported",
+            rationale="Extrapolated to 2029 without evidence.",
+            score=8.0,
+            evidence_ids=("EV-2",),
+        )
+        bad_audit = verify_claim(bad_year, self.doc, self.crit_ev, ev)
+        self.assertTrue(bad_audit.quarantined)
+        self.assertEqual(bad_audit.quarantine_reason, "ungrounded_numeric_figure:2029")
+
+    def test_european_middle_dot_decimals_ground_cleanly(self) -> None:
+        dot_doc = ingest_text(
+            "Sample size targeted 80 % power with two-sided type I error of 0\u00b705 to detect a mean difference of 4\u00b72.",
+            source_name="cup_paper.md",
+        )
+        finding = RawClaimFinding(
+            criterion_id="rigor",
+            claim_id="Q-MIDDOT-OK",
+            claim_text="Trial specifies 80% power at two-sided alpha = 0.05 for a 4.2 difference.",
+            source_quote="Sample size targeted 80 % power with two-sided type I error of 0.05 to detect a mean difference of 4.2.",
+            proposed_verdict="supported",
+            rationale="Explicit 0.05 type I error and 4.2 difference with 80% power.",
+            score=9.0,
+        )
+        audit = verify_claim(finding, dot_doc, self.crit_text, {})
+        self.assertFalse(audit.quarantined)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
+import time
+import urllib.error
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +25,7 @@ from .models import (
     RubricPack,
 )
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 class JudgeBackend(Protocol):
@@ -77,6 +80,8 @@ def _dedupe_claim_ids(findings: list[RawClaimFinding]) -> list[RawClaimFinding]:
 class OpenAICompatibleJudge:
     """Zero-dependency HTTP adapter for OpenAI-compatible chat/completions endpoints."""
 
+    RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+
     def __init__(
         self,
         *,
@@ -85,6 +90,8 @@ class OpenAICompatibleJudge:
         base_url: str | None = None,
         timeout_seconds: int | None = None,
         per_criterion: bool | None = None,
+        criterion_workers: int | None = None,
+        max_retries: int = 2,
     ) -> None:
         self.api_key = api_key or os.environ.get("SYNTROPY_EVAL_API_KEY", "")
         self.model = model or os.environ.get("SYNTROPY_EVAL_MODEL", "gpt-4.1-mini")
@@ -101,6 +108,13 @@ class OpenAICompatibleJudge:
             if per_criterion is not None
             else os.environ.get("SYNTROPY_EVAL_PER_CRITERION", "1") != "0"
         )
+        env_workers = os.environ.get("SYNTROPY_EVAL_CRITERION_WORKERS", "").strip()
+        self.criterion_workers = (
+            criterion_workers
+            if criterion_workers is not None
+            else (int(env_workers) if env_workers else 4)
+        )
+        self.max_retries = max(0, int(max_retries))
 
     def _propose_for_criteria(
         self,
@@ -181,19 +195,35 @@ class OpenAICompatibleJudge:
             }
         ).encode("utf-8")
 
-        req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        content = payload["choices"][0]["message"]["content"]
-        return findings_from_dicts(_parse_llm_json(content))
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                content = payload["choices"][0]["message"]["content"]
+                return findings_from_dicts(_parse_llm_json(content))
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code not in self.RETRYABLE_HTTP_CODES or attempt >= self.max_retries:
+                    raise
+                exc.close()
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt >= self.max_retries:
+                    raise
+            time.sleep(1.0 * (2**attempt))
+
+        assert last_exc is not None
+        raise last_exc
 
     def propose_findings(
         self,
@@ -209,11 +239,27 @@ class OpenAICompatibleJudge:
             return _dedupe_claim_ids(
                 self._propose_for_criteria(document, rubric, rubric.criteria, evidence)
             )
-        collected: list[RawClaimFinding] = []
-        for criterion in rubric.criteria:
-            collected.extend(
-                self._propose_for_criteria(document, rubric, (criterion,), evidence)
-            )
+        workers = max(1, min(self.criterion_workers, len(rubric.criteria)))
+        if workers == 1:
+            collected: list[RawClaimFinding] = []
+            for criterion in rubric.criteria:
+                collected.extend(
+                    self._propose_for_criteria(document, rubric, (criterion,), evidence)
+                )
+            return _dedupe_claim_ids(collected)
+
+        per_crit_results: list[list[RawClaimFinding]] = [[] for _ in rubric.criteria]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            future_to_idx = {
+                pool.submit(
+                    self._propose_for_criteria, document, rubric, (criterion,), evidence
+                ): idx
+                for idx, criterion in enumerate(rubric.criteria)
+            }
+            for fut in concurrent.futures.as_completed(future_to_idx):
+                per_crit_results[future_to_idx[fut]] = fut.result()
+
+        collected = [f for items in per_crit_results for f in items]
         return _dedupe_claim_ids(collected)
 
 

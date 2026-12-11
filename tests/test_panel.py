@@ -243,10 +243,45 @@ class PanelTests(unittest.TestCase):
 
             report_md = (out_dir / "report.md").read_text(encoding="utf-8")
             self.assertIn("Reviewer Panel Summary", report_md)
+            self.assertIn("Per-Criterion Cross-Model Alignment", report_md)
             self.assertIn("[DISPUTED -> MU:", report_md)
+
+            comps = {c["criterion_id"]: c for c in report["panel"]["criterion_comparisons"]}
+            self.assertEqual(comps["experimental_design_controls"]["agreement"], "aligned")
+            self.assertAlmostEqual(comps["experimental_design_controls"]["score_spread"], 0.5)
+            self.assertEqual(comps["claim_to_data_alignment"]["agreement"], "mixed")
+
+            report_html = (out_dir / "report.html").read_text(encoding="utf-8")
+            self.assertIn('<meta name="color-scheme" content="light dark">', report_html)
+            self.assertIn("CONSENSUS:", report_html)
+            self.assertIn("DISPUTED:", report_html)
+
+            (out_dir / "report.html").write_text("<html>tampered</html>\n", encoding="utf-8")
+            self.assertEqual(main(["verify-report", str(out_dir)]), 1)
 
             (out_dir / "CLAIM-MAP.md").write_text("tampered\n", encoding="utf-8")
             self.assertEqual(main(["verify-report", str(out_dir)]), 1)
+
+    def test_report_html_escapes_script_payloads(self) -> None:
+        from syntropy_eval.report import render_report_html
+
+        xss_finding = RawClaimFinding(
+            criterion_id="experimental_design_controls",
+            claim_id="XSS-01",
+            claim_text='<script>alert("xss")</script>',
+            source_quote="No isotype IgG control arm was included in this study, and blinding was omitted.",
+            proposed_verdict="supported",
+            rationale="Quoted check with <b>tag</b>.",
+            score=6.0,
+        )
+        rep = evaluate_panel(
+            self.doc,
+            self.rubric,
+            [ReviewerSpec("r1", FixtureJudge([xss_finding]), model="m1", provider="custom")],
+        )
+        html_doc = render_report_html(rep)
+        self.assertNotIn("<script>alert", html_doc)
+        self.assertIn("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;", html_doc)
 
 
 if __name__ == "__main__":

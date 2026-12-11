@@ -20,6 +20,7 @@ from .evaluator import (
 )
 from .models import (
     ClaimAudit,
+    CriterionReviewerComparison,
     EvaluationReport,
     PanelClaimDetail,
     PanelSummary,
@@ -90,6 +91,7 @@ def make_openai_compatible_reviewer(
     api_key_env: str | None = None,
     timeout_seconds: int | None = None,
     per_criterion: bool = True,
+    criterion_workers: int | None = None,
 ) -> ReviewerSpec:
     """Construct a ReviewerSpec backed by OpenAICompatibleJudge from a provider preset."""
     if not name or not name.strip():
@@ -121,6 +123,7 @@ def make_openai_compatible_reviewer(
         base_url=resolved_base_url,
         timeout_seconds=timeout_seconds,
         per_criterion=per_criterion,
+        criterion_workers=criterion_workers,
     )
     return ReviewerSpec(
         name=name.strip(),
@@ -165,6 +168,9 @@ def load_panel_config(
                 if item.get("timeout_seconds") is not None
                 else None,
                 per_criterion=bool(item.get("per_criterion", per_criterion)),
+                criterion_workers=int(item["criterion_workers"])
+                if item.get("criterion_workers") is not None
+                else None,
             )
         )
     return specs
@@ -494,6 +500,60 @@ def evaluate_panel(
         "unique": sum(1 for d in panel_details if d.panel_status == "unique"),
     }
 
+    criterion_comparisons: list[CriterionReviewerComparison] = []
+    for crit in rubric.criteria:
+        r_scores: dict[str, float | None] = {}
+        r_verdicts: dict[str, tuple[str, ...]] = {}
+        non_none_scores: list[float] = []
+        verdict_sets: list[frozenset[str]] = []
+
+        for _, spec, rep in succeeded:
+            cs = next((s for s in rep.criterion_scores if s.criterion_id == crit.id), None)
+            sc = cs.score if cs is not None else None
+            r_scores[spec.name] = sc
+            if sc is not None:
+                non_none_scores.append(sc)
+            v_tuple = tuple(
+                _dedupe_ordered(
+                    [
+                        c.effective_verdict
+                        for c in rep.claims
+                        if not c.quarantined and c.criterion_id == crit.id
+                    ]
+                )
+            )
+            r_verdicts[spec.name] = v_tuple
+            if v_tuple:
+                verdict_sets.append(frozenset(v_tuple))
+
+        spread = (
+            round(max(non_none_scores) - min(non_none_scores), 2)
+            if len(non_none_scores) >= 2
+            else None
+        )
+        if len(non_none_scores) == 0:
+            agreement = "no_verified_findings"
+        elif len(non_none_scores) == 1:
+            agreement = "single_reviewer"
+        else:
+            common = set.intersection(*(set(vs) for vs in verdict_sets)) if verdict_sets else set()
+            all_same = len(set(verdict_sets)) == 1
+            if all_same or (common and spread is not None and spread <= 1.5):
+                agreement = "aligned"
+            else:
+                agreement = "mixed"
+
+        criterion_comparisons.append(
+            CriterionReviewerComparison(
+                criterion_id=crit.id,
+                title=crit.title,
+                reviewer_scores=r_scores,
+                reviewer_verdicts=r_verdicts,
+                score_spread=spread,
+                agreement=agreement,
+            )
+        )
+
     return EvaluationReport(
         tool_version=VERSION,
         mode=mode,
@@ -513,5 +573,6 @@ def evaluate_panel(
             reviewers=tuple(reviewer_summaries),
             panel_claims=tuple(panel_details),
             counts=panel_counts,
+            criterion_comparisons=tuple(criterion_comparisons),
         ),
     )

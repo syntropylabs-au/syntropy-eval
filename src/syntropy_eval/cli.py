@@ -7,8 +7,17 @@ import json
 import sys
 from pathlib import Path
 
+from .connectors import (
+    DEFAULT_MAX_CHARS,
+    budget_document_text,
+    fetch_pmc_document,
+    fetch_youtube_transcript,
+    ingest_pdf_file,
+    parse_subtitle_text,
+)
 from .evaluator import evaluate_document, findings_from_dicts, load_primary_evidence
-from .ingest import ingest_file
+from .ingest import ingest_file, ingest_text
+from .models import ParsedDocument
 from .panel import evaluate_panel, load_panel_config, load_panel_findings
 from .report import verify_report_dir, write_report_bundle
 from .rubric import load_rubric
@@ -34,9 +43,60 @@ def _cmd_validate_rubric(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_source_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--input", default=None, help="Path to local Markdown/text/transcript/subtitle/PDF file.")
+    parser.add_argument("--pmc-id", default=None, help="Open-access PubMed Central ID (e.g. PMC13850278).")
+    parser.add_argument("--youtube-url", default=None, help="YouTube video URL or 11-character ID.")
+    parser.add_argument("--pdf", default=None, help="Path to local PDF document.")
+    parser.add_argument(
+        "--max-chars",
+        type=int,
+        default=DEFAULT_MAX_CHARS,
+        help=f"Maximum document character budget before section-prioritized truncation (default: {DEFAULT_MAX_CHARS}).",
+    )
+
+
+def _load_source_document(args: argparse.Namespace) -> ParsedDocument:
+    chosen = [
+        flag
+        for flag, val in (
+            ("--input", args.input),
+            ("--pmc-id", args.pmc_id),
+            ("--youtube-url", args.youtube_url),
+            ("--pdf", args.pdf),
+        )
+        if val
+    ]
+    if len(chosen) != 1:
+        raise ValueError("Specify exactly one of --input, --pmc-id, --youtube-url, or --pdf.")
+
+    max_chars = int(args.max_chars)
+    if args.pmc_id:
+        return fetch_pmc_document(args.pmc_id, max_chars=max_chars)
+    if args.youtube_url:
+        return fetch_youtube_transcript(args.youtube_url, max_chars=max_chars)
+    if args.pdf:
+        return ingest_pdf_file(args.pdf, max_chars=max_chars)
+
+    in_path = Path(args.input)
+    suffix = in_path.suffix.lower()
+    if suffix == ".pdf":
+        return ingest_pdf_file(in_path, max_chars=max_chars)
+    if suffix in (".vtt", ".srt"):
+        doc = parse_subtitle_text(in_path.read_text(encoding="utf-8"), source_name=in_path.name)
+        return ingest_text(budget_document_text(doc.raw_text, max_chars=max_chars), source_name=in_path.name)
+    doc = ingest_file(in_path)
+    bounded = budget_document_text(doc.raw_text, max_chars=max_chars)
+    return ingest_text(bounded, source_name=doc.source_name) if bounded != doc.raw_text else doc
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    try:
+        doc = _load_source_document(args)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     rubric = load_rubric(args.rubric)
-    doc = ingest_file(args.input)
     evidence = load_primary_evidence(args.evidence) if args.evidence else ()
 
     raw_findings = None
@@ -76,8 +136,12 @@ def _cmd_panel(args: argparse.Namespace) -> int:
         )
         return 2
 
+    try:
+        doc = _load_source_document(args)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     rubric = load_rubric(args.rubric)
-    doc = ingest_file(args.input)
     evidence = load_primary_evidence(args.evidence) if args.evidence else ()
 
     if args.panel_config:
@@ -130,8 +194,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("rubric", help="Path to YAML rubric file.")
     p_val.set_defaults(func=_cmd_validate_rubric)
 
-    p_run = sub.add_parser("run", help="Run a rubric audit on a document or transcript.")
-    p_run.add_argument("--input", required=True, help="Path to input Markdown/text/transcript.")
+    p_run = sub.add_parser("run", help="Run a rubric audit on a document, PMC paper, YouTube video, or PDF.")
+    _add_source_arguments(p_run)
     p_run.add_argument("--rubric", required=True, help="Path to validated YAML rubric pack.")
     p_run.add_argument("--evidence", default=None, help="Optional primary evidence JSON file.")
     p_run.add_argument("--findings", default=None, help="Optional offline findings JSON fixture.")
@@ -161,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
         "panel",
         help="Run a parallel multi-reviewer panel audit and aggregate consensus/disputed findings.",
     )
-    p_panel.add_argument("--input", required=True, help="Path to input Markdown/text/transcript.")
+    _add_source_arguments(p_panel)
     p_panel.add_argument("--rubric", required=True, help="Path to validated YAML rubric pack.")
     p_panel.add_argument("--evidence", default=None, help="Optional primary evidence JSON file.")
     p_panel.add_argument(

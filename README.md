@@ -16,13 +16,13 @@ Generic LLM reviewers hallucinate citations, invent p-values or budget figures, 
 
 ```mermaid
 flowchart LR
-    Doc["Source Document / Transcript"] --> Ingest["ingest.py\nSection + Timestamp Parser\n(SHA-256 Receipt)"]
+    Doc["Source / PMC / YouTube / PDF"] --> Ingest["connectors.py + ingest.py\nSection & Timestamp Parser\n(SHA-256 Receipt)"]
     Rubric["YAML Rubric Pack"] --> Validate["rubric.py\nSchema & Check Types"]
-    Ev["Primary Evidence JSON\n(Optional)"] --> Eval["evaluator.py\nOffline Fixture / LLM Judge"]
+    Ev["Primary Evidence JSON\n(Optional)"] --> Eval["evaluator.py\nOffline Fixture / Parallel LLM Judge"]
     Ingest --> Eval
     Validate --> Eval
     Eval --> Gate["grounding.py\n1. Verbatim Source Offset Check\n2. Primary Evidence Quote Check\n3. Quantitative Figure Grounding\n4. Explicit MU Downgrade Gate"]
-    Gate -->|Pass| Report["report.py\nreport.json + report.md\nCLAIM-MAP.md + SHA256SUMS"]
+    Gate -->|Pass| Report["report.py\nreport.json + report.md + report.html\nCLAIM-MAP.md + SHA256SUMS"]
     Gate -->|Fail| Quarantine["Quarantined Finding\n(Blocked from Score)"]
 ```
 
@@ -30,7 +30,7 @@ flowchart LR
 - **Verbatim Quote Offset Grounding:** Every non-quarantined claim records exact `[start:end]` character offsets in the source document (normalizing timestamps/markdown without relaxing numeric fidelity).
 - **Phantom Figure Blocking:** Quantitative values cited in claims or rationales (`p = 0.008`, `42.5%`, `$833.2 billion`, `n = 8`) must exist in the source text or attached primary evidence record—fabricated figures are auto-quarantined.
 - **Explicit Epistemic Uncertainty (`MU`):** Verdicts use a strict 4-state taxonomy (`supported`, `partially_supported`, `contradicted`, `mu_unresolved`). When `missing_evidence_fields` are present or `requires_primary_evidence: true` has no attached primary record, conclusive verdicts are automatically downgraded to `mu_unresolved`.
-- **Zero Required Dependencies:** Runs cleanly on Python `>=3.10` standard library with reproducible offline verification (`./verify.sh`) and cryptographic `CLAIM-MAP.md` + `SHA256SUMS` receipts.
+- **Zero Required Dependencies:** Runs cleanly on Python `>=3.10` standard library with reproducible offline verification (`./verify.sh`), standalone light/dark `report.html`, and cryptographic `CLAIM-MAP.md` + `SHA256SUMS` receipts.
 
 ---
 
@@ -53,6 +53,28 @@ PYTHONPATH=src python3 -m syntropy_eval.cli run \
   --mode offline
 
 PYTHONPATH=src python3 -m syntropy_eval.cli verify-report out/biomedical
+```
+
+### Direct Real-World Ingestion (`v0.4.0` Connectors)
+Point `syntropy-eval` (`run` or `panel`) directly at PubMed Central open-access papers (Europe PMC XML + NCBI `efetch` XML + NCBI BioC JSON), YouTube interviews (pure-stdlib Android timedtext XML + `.vtt`/`.srt` parser), or local PDFs (`pdftotext`/`pypdf`), outputting `report.html` alongside Markdown/JSON receipts:
+
+```bash
+# Audit an open-access PMC manuscript with parallel GPT + Gemini panel
+PYTHONPATH=src python3 -m syntropy_eval.cli panel \
+  --pmc-id PMC7619756 \
+  --rubric rubrics/manuscript_peer_review.yaml \
+  --panel-config examples/panel_gpt_gemini.example.json \
+  --out-dir out/pmc7619756
+
+# Audit a live YouTube speech/interview or local PDF
+PYTHONPATH=src python3 -m syntropy_eval.cli panel \
+  --youtube-url "https://www.youtube.com/watch?v=rSCsONbYAlY" \
+  --rubric rubrics/public_policy_receipts.yaml \
+  --evidence primary_sources.json \
+  --panel-config examples/panel_gpt_gemini.example.json \
+  --out-dir out/youtube_audit
+
+PYTHONPATH=src python3 -m syntropy_eval.cli run --pdf paper.pdf --rubric rubrics/journal_club_appraisal.yaml --out-dir out/pdf_audit
 ```
 
 ---
@@ -87,7 +109,7 @@ Real-world per-criterion calibration across three distinct media types shows why
 | Biomedical Manuscript (`PMC13850278`) | `5/5` | Frontier GPT-class | `59.6s` | `8 / 0` | `4.61/10` | 100% verbatim grounding; flagged missing sample-size power, blinding & DeLong validation (`mu=7`) |
 | Public Policy Platform Statement | `4/4` | Frontier GPT-class | `61.7s` | `7 / 0` | `4.53/10` | 100% verbatim grounding; separated all uncosted pre-legislation targets into `mu_unresolved` (`7/7`) |
 
-In `v0.2.0`, LLM mode defaults to per-criterion prompting (`--per-criterion`, opt-out via `--single-shot`), strips `<think>` reasoning blocks, and enforces null-safe JSON parsing so both local OpenAI-compatible servers (Ollama) and frontier APIs operate safely behind `syntropy_eval.grounding`.
+In `v0.2.0`–`v0.4.0`, LLM mode defaults to parallel per-criterion prompting (`--per-criterion`, `criterion_workers=4`, opt-out via `--single-shot`), strips `<think>` reasoning blocks, retries transient HTTP failures, normalizes European middle-dot decimals (`0·05` → `0.05`), and grounds attached evidence `published_at` dates behind `syntropy_eval.grounding`.
 
 ---
 
@@ -110,19 +132,25 @@ PYTHONPATH=src python3 -m syntropy_eval.cli panel \
 # Live parallel frontier panel (OpenAI + Gemini OpenAI-compatible endpoint)
 export OPENAI_API_KEY=... GEMINI_API_KEY=...
 PYTHONPATH=src python3 -m syntropy_eval.cli panel \
-  --input paper.md \
+  --pmc-id PMC7619756 \
   --rubric rubrics/manuscript_peer_review.yaml \
   --panel-config examples/panel_gpt_gemini.example.json \
   --out-dir out/panel_live
 ```
 
-### Observed Live Parallel Panel Benchmarks (Frontier GPT-Class + `gemini-4-neon`)
+Every panel run also writes a **Per-Criterion Cross-Model Alignment** matrix and a self-contained single-file `report.html` (adaptive light/dark theme, zero external JS/CSS dependencies) covered by `SHA256SUMS`.
+
+### Discriminative Calibration & Speedup (`v0.4.0`: Frontier GPT-Class + `gemini-4-neon`)
+
+With parallel per-criterion execution (`criterion_workers=4`), primary `published_at` grounding, and European middle-dot decimal normalization (`·`), live panels finish in **~`56–78s`** (`3.1×` faster on broadcast transcripts with **`0` quarantined**) and clearly separate rigorous trial design from spun or under-powered studies:
 
 | Benchmark Case | Parallel Wall Clock | Per-Reviewer Runtimes & Scores | Verified / Quarantined | Panel Outcome | Panel Score |
 | :--- | :---: | :--- | :---: | :--- | :---: |
-| Biomedical Manuscript (`PMC13850278`) | `120.3s` | Frontier GPT-class `63.24s` (`4.22`), `gemini-4-neon` `120.25s` (`4.44`) | `14 / 0` | **`5` consensus**, `0` disputed, `9` unique (`mu=14`, `1` enforced) | `4.44/10` |
-| Public Policy Broadcast Transcript | `178.2s` | Frontier GPT-class `54.39s` (`5.50`), `gemini-4-neon` `178.17s` (`4.50`) | `11 / 2` | **`3` consensus**, `0` disputed, `8` unique (2 ungrounded `2026` refs blocked pre-merge) | `5.12/10` |
-| Public Policy Platform Statement | `112.1s` | Frontier GPT-class `60.00s` (`6.09`), `gemini-4-neon` `112.10s` (`4.69`) | `10 / 0` | **`6` consensus**, `0` disputed, `4` unique (`mu=9`) | `5.52/10` |
+| High-Rigor Double-Blind RCT (`PMC7619756`, n=15,068) | `77.7s` | Frontier GPT-class `65.91s` (`6.72`), `gemini-4-neon` `77.72s` (`7.12`) | `16 / 0` | **`3` consensus**, `1` disputed (`MU`), `12` unique (`sup=7`, `contra=0`) | **`7.15/10`** |
+| Under-Enrolled RCT w/ Discussion Spin (`PMC13161528`, n=39) | `73.8s` | Frontier GPT-class `62.29s` (`5.11`), `gemini-4-neon` `73.84s` (`4.33`) | `15 / 0` | **`3` consensus**, `2` disputed (`MU`), `10` unique (`contra=2`) | **`4.58/10`** |
+| Observational Biomarker Study (`PMC13850278`, n=480) | `120.3s` | Frontier GPT-class `63.24s` (`4.22`), `gemini-4-neon` `120.25s` (`4.44`) | `14 / 0` | **`5` consensus**, `0` disputed, `9` unique (`mu=14`) | **`4.44/10`** |
+| Direct YouTube Broadcast Transcript (`rSCsONbYAlY`) | `55.9s` (`0.7s` fetch) | Frontier GPT-class `52.69s` (`4.38`), `gemini-4-neon` `55.89s` (`5.30`) | `12 / 0` | **`2` consensus**, `2` disputed (`MU`), `8` unique (`contra=2`) | **`4.39/10`** |
+| Public Policy Platform Statement (`v0.3.0`) | `112.1s` | Frontier GPT-class `60.00s` (`6.09`), `gemini-4-neon` `112.10s` (`4.69`) | `10 / 0` | **`6` consensus**, `0` disputed, `4` unique (`mu=9`) | **`5.52/10`** |
 
 ---
 
