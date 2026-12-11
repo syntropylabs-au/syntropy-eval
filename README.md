@@ -116,12 +116,13 @@ PYTHONPATH=src python3 -m syntropy_eval.cli panel \
   --out-dir out/panel_live
 ```
 
-### Observed Live Parallel Panel Benchmarks (Frontier GPT-Class + `gemini-2.5-flash`)
+### Observed Live Parallel Panel Benchmarks (Frontier GPT-Class + `gemini-4-neon`)
 
-| Benchmark Case | Parallel Wall Clock | Per-Reviewer Runtimes | Verified / Quarantined | Panel Outcome | Panel Score |
+| Benchmark Case | Parallel Wall Clock | Per-Reviewer Runtimes & Scores | Verified / Quarantined | Panel Outcome | Panel Score |
 | :--- | :---: | :--- | :---: | :--- | :---: |
-| Biomedical Manuscript (`PMC13850278`) | `58.6s` | Frontier GPT-class `58.56s`, `gemini-2.5-flash` `6.47s` | `12 / 0` | `1` consensus, **`2` disputed (`MU`)**, `9` unique | `6.23/10` |
-| Public Policy Broadcast Transcript | `55.6s` | Frontier GPT-class `55.58s`, `gemini-2.5-flash` `7.04s` | `10 / 3` | **`2` consensus**, `0` disputed, `8` unique (3 ungrounded blocked pre-merge) | `5.12/10` |
+| Biomedical Manuscript (`PMC13850278`) | `120.3s` | Frontier GPT-class `63.24s` (`4.22`), `gemini-4-neon` `120.25s` (`4.44`) | `14 / 0` | **`5` consensus**, `0` disputed, `9` unique (`mu=14`, `1` enforced) | `4.44/10` |
+| Public Policy Broadcast Transcript | `178.2s` | Frontier GPT-class `54.39s` (`5.50`), `gemini-4-neon` `178.17s` (`4.50`) | `11 / 2` | **`3` consensus**, `0` disputed, `8` unique (2 ungrounded `2026` refs blocked pre-merge) | `5.12/10` |
+| Public Policy Platform Statement | `112.1s` | Frontier GPT-class `60.00s` (`6.09`), `gemini-4-neon` `112.10s` (`4.69`) | `10 / 0` | **`6` consensus**, `0` disputed, `4` unique (`mu=9`) | `5.52/10` |
 
 ---
 

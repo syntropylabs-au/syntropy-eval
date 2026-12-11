@@ -38,7 +38,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-4-neon",
         "api_key_envs": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "SYNTROPY_EVAL_API_KEY"),
     },
     "ollama": {
