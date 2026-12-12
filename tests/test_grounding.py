@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from syntropy_eval.grounding import locate_verbatim_quote, verify_claim
 from syntropy_eval.ingest import ingest_text
@@ -86,8 +87,58 @@ class GroundingTests(unittest.TestCase):
         )
         audit = verify_claim(finding, self.doc, self.crit_ev, {})
         self.assertFalse(audit.quarantined)
+        self.assertFalse(audit.evidence_verified)
         self.assertTrue(audit.mu_enforced)
         self.assertEqual(audit.effective_verdict, "mu_unresolved")
+
+    def test_enforces_mu_when_cited_required_evidence_has_a_blank_quote(self) -> None:
+        evidence = PrimaryEvidence(
+            id="EV-1",
+            title="Trial Registry",
+            source="Registry",
+            published_at="2026-11-01",
+            excerpt="Primary endpoint confirmed a 42.5% score reduction (n = 12).",
+        )
+        finding = RawClaimFinding(
+            criterion_id=self.crit_ev.id,
+            claim_id="Q-MISSING-EV-QUOTE",
+            claim_text="Treated mice showed a 42.5% reduction.",
+            source_quote="Treated mice showed a 42.5% reduction in score (n = 12, p = 0.004).",
+            proposed_verdict="supported",
+            rationale="The registry and source report the same result.",
+            score=9.5,
+            evidence_ids=(evidence.id,),
+        )
+        for quote in ("", " \t\n"):
+            for verdict in ("supported", "contradicted", "partially_supported"):
+                with self.subTest(quote=quote, verdict=verdict):
+                    audit = verify_claim(
+                        replace(finding, evidence_quote=quote, proposed_verdict=verdict),
+                        self.doc,
+                        self.crit_ev,
+                        {evidence.id: evidence},
+                    )
+                    self.assertTrue(audit.quote_verified)
+                    self.assertFalse(audit.quarantined)
+                    self.assertFalse(audit.evidence_verified)
+                    self.assertTrue(audit.mu_enforced)
+                    self.assertEqual(audit.effective_verdict, "mu_unresolved")
+
+    def test_passes_without_evidence_when_optional(self) -> None:
+        finding = RawClaimFinding(
+            criterion_id=self.crit_text.id,
+            claim_id="Q-OPTIONAL-EV",
+            claim_text="Treated mice showed a 42.5% reduction.",
+            source_quote="Treated mice showed a 42.5% reduction in score (n = 12, p = 0.004).",
+            proposed_verdict="supported",
+            rationale="The reduction is reported in the source document.",
+            score=9.5,
+        )
+        audit = verify_claim(finding, self.doc, self.crit_text, {})
+        self.assertFalse(audit.quarantined)
+        self.assertTrue(audit.evidence_verified)
+        self.assertFalse(audit.mu_enforced)
+        self.assertEqual(audit.effective_verdict, "supported")
 
     def test_passes_with_verified_primary_evidence_quote(self) -> None:
         ev = {
@@ -115,6 +166,22 @@ class GroundingTests(unittest.TestCase):
         self.assertFalse(audit.mu_enforced)
         self.assertEqual(audit.effective_verdict, "supported")
         self.assertTrue(audit.evidence_verified)
+
+        title_only = RawClaimFinding(
+            criterion_id="fidelity",
+            claim_id="Q-TITLE-ONLY",
+            claim_text="42.5% score reduction matches registry.",
+            source_quote="Treated mice showed a 42.5% reduction in score (n = 12, p = 0.004).",
+            proposed_verdict="supported",
+            rationale="Registry Table 2 confirms 42.5% reduction (n = 12).",
+            score=9.5,
+            evidence_ids=("EV-1",),
+            evidence_quote="Registry primary record",
+        )
+        title_audit = verify_claim(title_only, self.doc, self.crit_ev, ev)
+        self.assertTrue(title_audit.quarantined)
+        self.assertEqual(title_audit.quarantine_reason, "evidence_quote_not_found")
+        self.assertFalse(title_audit.evidence_verified)
 
     def test_published_at_year_in_evidence_passes_while_fabricated_number_fails(self) -> None:
         ev = {

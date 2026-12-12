@@ -178,21 +178,28 @@ def verify_claim(
         quarantine_reason = "quote_not_found_in_source"
 
     cited_evidence_texts: list[str] = []
+    cited_evidence_excerpts: list[str] = []
     for ev_id in finding.evidence_ids:
         ev = evidence_lookup.get(ev_id)
         if ev is not None:
             cited_evidence_texts.append(
                 f"{ev.title}\n{ev.source}\n{ev.published_at}\n{ev.excerpt}"
             )
+            if ev.excerpt:
+                cited_evidence_excerpts.append(ev.excerpt)
 
+    requires_ev = bool(criterion and criterion.requires_primary_evidence)
+    has_ev_quote = bool(finding.evidence_quote.strip())
     evidence_ok = True
-    if finding.evidence_quote.strip():
-        if not cited_evidence_texts:
+    if requires_ev and not has_ev_quote:
+        evidence_ok = False
+    if has_ev_quote:
+        if not cited_evidence_excerpts:
             evidence_ok = False
         else:
             evidence_ok = any(
-                locate_verbatim_quote(finding.evidence_quote, txt)[0]
-                for txt in cited_evidence_texts
+                locate_verbatim_quote(finding.evidence_quote, excerpt)[0]
+                for excerpt in cited_evidence_excerpts
             )
         if not quarantined and not evidence_ok:
             quarantined = True
@@ -213,8 +220,7 @@ def verify_claim(
     mu_enforced = False
     effective_verdict = verdict
     has_missing_fields = len(finding.missing_evidence_fields) > 0
-    requires_ev = bool(criterion and criterion.requires_primary_evidence)
-    lacks_required_ev = requires_ev and len(cited_evidence_texts) == 0
+    lacks_required_ev = requires_ev and (len(cited_evidence_texts) == 0 or not has_ev_quote)
 
     if not quarantined and (has_missing_fields or lacks_required_ev):
         if effective_verdict in ("supported", "contradicted", "partially_supported"):

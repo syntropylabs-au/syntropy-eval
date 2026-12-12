@@ -143,7 +143,7 @@ class ClaimAudit:
 
 @dataclass(frozen=True)
 class CriterionScore:
-    """Aggregated rubric criterion summary across verified claims."""
+    """Aggregated criterion summary with a score only when verified claims exist."""
 
     criterion_id: str
     title: str
@@ -243,7 +243,11 @@ class PanelSummary:
 
 @dataclass(frozen=True)
 class EvaluationReport:
-    """Complete verification-gated audit report."""
+    """Verification-gated audit report scored against the full rubric weight.
+
+    Counts include criterion totals and the rounded percentage of rubric weight
+    covered by criteria with at least one verified finding.
+    """
 
     tool_version: str
     mode: str

@@ -125,10 +125,20 @@ class WorkbenchServerTests(unittest.TestCase):
             result = json.loads(result_raw)
             self.assertTrue(result["ok"])
             self.assertEqual(result["counts"]["verified"], 4)
+            self.assertEqual(result["counts"]["criteria_total"], 4)
+            self.assertEqual(result["counts"]["criteria_covered"], 4)
+            self.assertEqual(result["counts"]["criteria_uncovered"], 0)
+            self.assertEqual(result["counts"]["coverage_weight_pct"], 100)
+
+            status, meta_raw = self._request("GET", "/api/meta")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(meta_raw)["runs"][0]["counts"], result["counts"])
 
             status, report_html = self._request("GET", result["report_html"])
             self.assertEqual(status, 200)
             self.assertIn(b"Journal Club Rubric", report_html)
+            self.assertIn(b"Criterion coverage: 4/4 (100% rubric weight)", report_html)
+            self.assertNotIn(b"incomplete coverage", report_html)
 
             status, _ = self._request("GET", "/runs/../etc/passwd")
             self.assertIn(status, (400, 404))

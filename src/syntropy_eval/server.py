@@ -451,7 +451,18 @@ for (const radio of form.querySelectorAll('input[name="source_kind"]')) {{
   radio.addEventListener('change', updateKindUI);
 }}
 
+let hasSelectedRun = false;
+
+function formatRunStatus(run, prefix) {{
+  const counts = run?.counts || {{}};
+  const summary = prefix + ' (' + (counts.verified ?? 0) + ' verified, '
+    + (counts.quarantined ?? 0) + ' blocked, score ' + (run?.overall_score ?? 'N/A') + '/10).';
+  const coverage = criterionCoverage(counts);
+  return coverage ? summary + ' ' + coverage : summary;
+}}
+
 function showRun(run) {{
+  hasSelectedRun = true;
   reportFrame.src = run.report_html;
   receiptLinks.innerHTML = '';
   const items = [
@@ -468,6 +479,17 @@ function showRun(run) {{
     receiptLinks.appendChild(a);
   }}
   receiptLinks.classList.remove('hidden');
+  if (run.counts) {{
+    statusBox.classList.remove('error');
+    statusBox.textContent = formatRunStatus(run, 'Selected ' + run.run_id);
+  }}
+}}
+
+function criterionCoverage(counts) {{
+  if (counts?.criteria_total == null) return '';
+  const coverage = 'Criterion coverage: ' + counts.criteria_covered + '/' + counts.criteria_total
+    + ' (' + counts.coverage_weight_pct + '% rubric weight)';
+  return counts.criteria_uncovered > 0 ? coverage + ' — incomplete coverage' : coverage;
 }}
 
 async function refreshMeta() {{
@@ -480,15 +502,19 @@ async function refreshMeta() {{
     btn.type = 'button';
     btn.className = 'history-btn';
     btn.textContent = r.run_id + ' · ' + (r.rubric_id || '') + ' (' + (r.overall_score ?? 'N/A') + '/10)';
+    const coverage = criterionCoverage(r.counts);
+    if (coverage) btn.textContent += ' · ' + coverage;
     btn.addEventListener('click', () => showRun(r));
     li.appendChild(btn);
     historyList.appendChild(li);
   }}
-  const keys = [];
-  if (meta.keys.openai_key_set) keys.push('OpenAI');
-  if (meta.keys.gemini_key_set) keys.push('Gemini');
-  if (meta.keys.custom_key_set) keys.push('Custom LLM');
-  statusBox.textContent = 'Ready. Configured LLM keys: ' + (keys.length ? keys.join(', ') : 'none (offline mode ready)');
+  if (!hasSelectedRun && !submitBtn.disabled) {{
+    const keys = [];
+    if (meta.keys.openai_key_set) keys.push('OpenAI');
+    if (meta.keys.gemini_key_set) keys.push('Gemini');
+    if (meta.keys.custom_key_set) keys.push('Custom LLM');
+    statusBox.textContent = 'Ready. Configured LLM keys: ' + (keys.length ? keys.join(', ') : 'none (offline mode ready)');
+  }}
 }}
 
 form.addEventListener('submit', async (event) => {{
@@ -543,8 +569,9 @@ form.addEventListener('submit', async (event) => {{
       throw new Error(data.error || ('Request failed (' + resp.status + ')'));
     }}
     showRun(data);
-    statusBox.textContent = 'Verified (' + data.counts.verified + ' verified, ' + data.counts.quarantined + ' blocked, score ' + (data.overall_score ?? 'N/A') + '/10).';
     await refreshMeta();
+    statusBox.textContent = 'Verified (' + data.counts.verified + ' verified, ' + data.counts.quarantined + ' blocked, score ' + (data.overall_score ?? 'N/A') + '/10).';
+    statusBox.textContent += ' ' + criterionCoverage(data.counts);
   }} catch (err) {{
     statusBox.classList.add('error');
     statusBox.textContent = err.message || String(err);

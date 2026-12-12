@@ -29,7 +29,7 @@ flowchart LR
 ### Core Guarantees (See [CONTRACT.md](CONTRACT.md))
 - **Verbatim Quote Offset Grounding:** Every non-quarantined claim records exact `[start:end]` character offsets in the source document (normalizing timestamps/markdown without relaxing numeric fidelity).
 - **Phantom Figure Blocking:** Quantitative values cited in claims or rationales (`p = 0.008`, `42.5%`, `$833.2 billion`, `n = 8`) must exist in the source text or attached primary evidence record—fabricated figures are auto-quarantined.
-- **Explicit Epistemic Uncertainty (`MU`):** Verdicts use a strict 4-state taxonomy (`supported`, `partially_supported`, `contradicted`, `mu_unresolved`). When `missing_evidence_fields` are present or `requires_primary_evidence: true` has no attached primary record, conclusive verdicts are automatically downgraded to `mu_unresolved`.
+- **Explicit Epistemic Uncertainty (`MU`):** Verdicts use a strict 4-state taxonomy (`supported`, `partially_supported`, `contradicted`, `mu_unresolved`). The grounding gate downgrades conclusive verdicts to `mu_unresolved` when `missing_evidence_fields` is non-empty or when required primary evidence lacks a cited record or a non-blank verbatim quote.
 - **Zero Required Dependencies:** Runs cleanly on Python `>=3.10` standard library with reproducible offline verification (`./verify.sh`), standalone light/dark `report.html`, and cryptographic `CLAIM-MAP.md` + `SHA256SUMS` receipts.
 
 ---
@@ -172,6 +172,31 @@ With parallel per-criterion execution (`criterion_workers=4`), primary `publishe
 | Observational Biomarker Study (`PMC13850278`, n=480) | `120.3s` | Frontier GPT-class `63.24s` (`4.22`), `gemini-4-neon` `120.25s` (`4.44`) | `14 / 0` | **`5` consensus**, `0` disputed, `9` unique (`mu=14`) | **`4.44/10`** |
 | Direct YouTube Broadcast Transcript (`rSCsONbYAlY`) | `55.9s` (`0.7s` fetch) | Frontier GPT-class `52.69s` (`4.38`), `gemini-4-neon` `55.89s` (`5.30`) | `12 / 0` | **`2` consensus**, `2` disputed (`MU`), `8` unique (`contra=2`) | **`4.39/10`** |
 | Public Policy Platform Statement (`v0.3.0`) | `112.1s` | Frontier GPT-class `60.00s` (`6.09`), `gemini-4-neon` `112.10s` (`4.69`) | `10 / 0` | **`6` consensus**, `0` disputed, `4` unique (`mu=9`) | **`5.52/10`** |
+
+---
+
+## Verified 9-Case Calibration Benchmark (v0.6.0 CLI Panel)
+
+The local-only `"provider": "cli"` panel used `SubprocessCLIBackend` with `gpt-6.2-sol` and `gpt-6.2-astra` at `reasoning_effort="low"`. The PMC CONSORT trials ran with `per_criterion=True` and `criterion_workers=3`. The Victorian policy receipts ran with `--single-shot`.
+
+Grounding was `100.0%` across `162/162` individual reviewer claims and `102/102` clustered panel claims, with `0` quarantined. All `9/9` bundles passed the `verify-report` SHA-256 and `CLAIM-MAP.md` integrity checks.
+
+| Case | Rubric | Primary Evidence | Score | `gpt-6.2-sol` (Ver/Quar, Score, Time) | `gpt-6.2-astra` (Ver/Quar, Score, Time) | Grounding | Panel Clusters (`Cons / Them / Disp / Uniq`) | `MU` (`Unres / Enf`) | `verify-report` |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `PMC7619756` | `clinical_trial_consort` | `NCT03475342`, `NCT06519422` | `7.99/10` | `10/0`, `7.65`, `28.65s` | `10/0`, `8.53`, `28.08s` | `100.0%` | `6 / 0 / 3 / 2` | `7 / 3` | PASS |
+| `PMC12266845` | `clinical_trial_consort` | `NCT04658498`, `NCT04347317`, `NCT03758573`, `NCT03240263` | `3.04/10` | `10/0`, `3.77`, `26.72s` | `10/0`, `1.98`, `27.13s` | `100.0%` | `3 / 0 / 1 / 12` | `13 / 1` | PASS |
+| `PMC11091610` | `clinical_trial_consort` | `NCT05822908`, `NCT05111249`, `NCT04120493`, `NCT05243017`, `NCT05358717` | `4.17/10` | `10/0`, `4.38`, `27.97s` | `10/0`, `3.98`, `29.73s` | `100.0%` | `7 / 1 / 2 / 0` | `9 / 2` | PASS |
+| `PMC13001372` | `clinical_trial_consort` | `NCT06303752` | `5.68/10` | `10/0`, `5.33`, `28.58s` | `10/0`, `5.83`, `28.29s` | `100.0%` | `4 / 2 / 1 / 6` | `11 / 1` | PASS |
+| `PMC12538144` | `clinical_trial_consort` | `NCT03900429`, `NCT05500222`, `NCT04173065`, `NCT03008070`, `NCT04849728` | `4.63/10` | `10/0`, `4.60`, `29.01s` | `10/0`, `4.62`, `32.80s` | `100.0%` | `7 / 1 / 1 / 2` | `10 / 4` | PASS |
+| `PMC10178968` | `clinical_trial_consort` | `NCT03223376`, `NCT04660760`, `NCT04342910`, `NCT03889626`, `NCT04879368` | `2.94/10` | `10/0`, `3.10`, `27.77s` | `10/0`, `2.77`, `29.98s` | `100.0%` | `6 / 0 / 0 / 8` | `12 / 1` | PASS |
+| `PMC11235274` | `clinical_trial_consort` | `NCT02953678`, `NCT02913261`, `NCT03774082`, `NCT02997280`, `NCT03491215` | `2.59/10` | `10/0`, `2.58`, `32.06s` | `10/0`, `2.58`, `33.06s` | `100.0%` | `5 / 1 / 1 / 6` | `12 / 3` | PASS |
+| `vic_budget_2026_27` | `public_policy_receipts` | `EV-DTF-2026-01`, `EV-PBO-2026-02` | `6.60/10` | `7/0`, `5.88`, `37.82s` | `5/0`, `8.34`, `30.50s` | `100.0%` | `3 / 0 / 0 / 6` | `5 / 0` | PASS |
+| `vic_economy_housing_2026` | `public_policy_receipts` | `EV-ABS-LAB-2026-10`, `EV-ABS-BLD-2026-10`, `EV-VAGO-AFR-2026` | `3.81/10` | `5/0`, `4.50`, `28.22s` | `5/0`, `3.12`, `27.85s` | `100.0%` | `5 / 0 / 0 / 0` | `3 / 1` | PASS |
+
+- `SubprocessCLIBackend` returned 162 reviewer claims that passed grounding with zero quarantines.
+- Across the seven CONSORT RCTs, the two reviewers' scores differed by an average of `0.56/10`.
+- Disputed clusters surfaced ambiguities about protocol and registry amendments through `MU_ENFORCED`.
+- Both Victorian policy cases passed receipt verification, with `5/5` consensus clusters on `vic_economy_housing_2026`.
 
 ---
 

@@ -15,7 +15,8 @@ This document locks the v1.0 schema, verification invariants, and CLI contract f
      - `partially_supported`
      - `contradicted`
      - `mu_unresolved`
-   - If `missing_evidence_fields` is non-empty, or if a criterion with `requires_primary_evidence: true` lacks a matching primary evidence record, any conclusive verdict (`supported` / `contradicted`) is automatically downgraded to `mu_unresolved` (`mu_enforced=True`).
+   - Criteria with `requires_primary_evidence: true` require a matching cited primary evidence record and a non-blank verbatim `evidence_quote`. A missing or whitespace-only quote makes `evidence_verified=False`.
+   - For a non-quarantined finding, `missing_evidence_fields` or missing required evidence triggers a downgrade from `supported`, `partially_supported`, or `contradicted` to `mu_unresolved` (`mu_enforced=True`).
 4. **Zero-Dependency Core & Cryptographic Receipts:**
    - The core library and CLI run strictly on Python `>=3.10` standard library with offline deterministic execution (`--mode offline`).
    - Every evaluation output directory produces `report.json`, `report.md`, `report.html`, `CLAIM-MAP.md`, and `SHA256SUMS`, verifiable offline via `syntropy-eval verify-report <out_dir>`.
@@ -51,3 +52,16 @@ syntropy-eval serve [--host 127.0.0.1] [--port 8765] [--runs-dir out/workbench] 
 ```
 
 All commands exit `0` on valid verification and non-zero (`1` or `2`) on validation failure, tamper detection, or unverified report structure.
+
+## 4. Scoring and Criterion Coverage
+
+A criterion's score is the mean of its verified findings' scores. A criterion with zero verified findings has a `null` score. Verified findings include non-quarantined `mu_unresolved` findings. The overall score divides the weighted sum of criterion scores by the full rubric weight and rounds to two decimal places. Uncovered criteria contribute zero to the weighted sum and retain their weight in the denominator. When no positive rubric weight is covered, `overall_score` is `null`. The same rules apply to individual reviewers and the aggregated panel.
+
+The report `counts` map includes four integer coverage fields.
+
+- `criteria_total` is the number of criteria in the rubric.
+- `criteria_covered` is the number of criteria with at least one verified finding.
+- `criteria_uncovered` is the number of criteria with zero verified findings.
+- `coverage_weight_pct` is the rounded percentage of total rubric weight assigned to covered criteria, or `0` when the total weight is zero.
+
+Markdown, HTML, `CLAIM-MAP.md`, and the workbench show the covered criterion count and rubric weight percentage and flag incomplete coverage when any criterion is uncovered.

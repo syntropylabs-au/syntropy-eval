@@ -84,6 +84,12 @@ class PanelTests(unittest.TestCase):
         assert report.panel is not None
         self.assertEqual(report.panel.counts["consensus"], 1)
         self.assertEqual(report.counts["verified"], 1)
+        self.assertEqual(report.overall_score, 1.11)
+        self.assertEqual(report.counts["criteria_total"], 5)
+        self.assertEqual(report.counts["criteria_covered"], 1)
+        self.assertEqual(report.counts["criteria_uncovered"], 4)
+        self.assertEqual(report.counts["coverage_weight_pct"], 22)
+        self.assertEqual([reviewer.overall_score for reviewer in report.panel.reviewers], [1.11, 1.11])
 
     def test_disputed_verdicts_escalate_to_mu_and_block_hallucination_before_merge(self) -> None:
         r1_findings = [

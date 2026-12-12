@@ -620,6 +620,7 @@ def evaluate_panel(
             reason = f"{spec.name}:{c.quarantine_reason or 'quarantined'}"
             panel_audits.append(replace(c, claim_id=qid, quarantine_reason=reason))
 
+    # Only verified clusters establish panel coverage, and all criteria carry weight.
     criterion_scores, overall, counts = summarize_audits(rubric, panel_audits)
 
     panel_counts = {

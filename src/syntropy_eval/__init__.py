@@ -43,7 +43,7 @@ from .report import render_report_html, verify_report_dir, write_report_bundle
 from .rubric import load_rubric, validate_rubric
 from .server import create_workbench_server
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 __all__ = [
     "__version__",

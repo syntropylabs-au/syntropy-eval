@@ -31,7 +31,7 @@ from .models import (
     RubricPack,
 )
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 
 class JudgeBackend(Protocol):
@@ -113,8 +113,10 @@ def _build_system_prompt(criteria: tuple[RubricCriterion, ...]) -> str:
         "(2) 'proposed_verdict' MUST be one of: supported, partially_supported, contradicted, mu_unresolved. "
         "(3) If required evidence, controls, statistical power, or budget costings are absent or contested, "
         "set 'proposed_verdict' to 'mu_unresolved' and list missing items in 'missing_evidence_fields'. "
-        "(4) If 'evidence_ids' is non-empty, copy 'evidence_quote' VERBATIM from that primary_evidence item's "
-        "'excerpt'; otherwise set 'evidence_quote' to \"\". "
+        "(4) When 'requires_primary_evidence' is true, both non-empty 'evidence_ids' and a non-blank "
+        "'evidence_quote' copied VERBATIM from a cited primary_evidence item's 'excerpt' are required. "
+        "Whenever 'evidence_ids' is non-empty, copy the quote from a cited excerpt. If there is no "
+        "citable evidence, leave 'evidence_ids' empty and set 'evidence_quote' to \"\". "
         "(5) NEVER invent numbers, p-values, percentages, or currency figures in 'claim_text' or 'rationale' "
         "that do not appear in document_text or cited primary_evidence."
     )
@@ -516,10 +518,10 @@ def summarize_audits(
     rubric: RubricPack,
     audits: list[ClaimAudit],
 ) -> tuple[list[CriterionScore], float | None, dict[str, int]]:
-    """Aggregate criterion-level scores, weighted overall score, and verdict counts."""
+    """Aggregate scores against the full rubric weight, plus verdict and coverage counts."""
     criterion_scores: list[CriterionScore] = []
     weighted_sum = 0.0
-    weight_total = 0.0
+    total_rubric_weight = sum(crit.weight for crit in rubric.criteria)
 
     for crit in rubric.criteria:
         c_audits = [a for a in audits if a.criterion_id == crit.id]
@@ -531,7 +533,6 @@ def summarize_audits(
         )
         if avg_score is not None:
             weighted_sum += avg_score * crit.weight
-            weight_total += crit.weight
         criterion_scores.append(
             CriterionScore(
                 criterion_id=crit.id,
@@ -544,7 +545,14 @@ def summarize_audits(
             )
         )
 
-    overall = round(weighted_sum / weight_total, 2) if weight_total > 0 else None
+    covered_weight = sum(
+        crit.weight for cs, crit in zip(criterion_scores, rubric.criteria) if cs.score is not None
+    )
+    overall = (
+        round(weighted_sum / total_rubric_weight, 2)
+        if covered_weight > 0 and total_rubric_weight > 0
+        else None
+    )
     counts = {
         "total_findings": len(audits),
         "verified": sum(1 for a in audits if not a.quarantined),
@@ -560,6 +568,12 @@ def summarize_audits(
             1 for a in audits if not a.quarantined and a.effective_verdict == "mu_unresolved"
         ),
         "mu_enforced": sum(1 for a in audits if a.mu_enforced),
+        "criteria_total": len(rubric.criteria),
+        "criteria_covered": sum(1 for cs in criterion_scores if cs.verified_count > 0),
+        "criteria_uncovered": sum(1 for cs in criterion_scores if cs.verified_count == 0),
+        "coverage_weight_pct": (
+            int(round((covered_weight / total_rubric_weight) * 100.0)) if total_rubric_weight > 0 else 0
+        ),
     }
     return criterion_scores, overall, counts
 

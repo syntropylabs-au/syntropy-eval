@@ -16,6 +16,18 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _criterion_coverage_text(counts: dict[str, int]) -> str:
+    if "criteria_total" not in counts:
+        return ""
+    coverage = (
+        f"Criterion coverage: {counts['criteria_covered']}/{counts['criteria_total']} "
+        f"({counts['coverage_weight_pct']}% rubric weight)"
+    )
+    if counts["criteria_uncovered"] > 0:
+        return f"{coverage} — incomplete coverage"
+    return coverage
+
+
 def render_report_markdown(report: EvaluationReport) -> str:
     """Render concise human-readable audit report."""
     lines = [
@@ -36,6 +48,9 @@ def render_report_markdown(report: EvaluationReport) -> str:
         f"`contradicted={report.counts['contradicted']}`, "
         f"`mu_unresolved={report.counts['mu_unresolved']}` (`mu_enforced={report.counts['mu_enforced']}`)",
     ]
+    coverage = _criterion_coverage_text(report.counts)
+    if coverage:
+        lines.append(f"- **{coverage}**")
     if report.panel is not None:
         pc = report.panel.counts
         has_tokens = any((rs.prompt_tokens + rs.completion_tokens) > 0 for rs in report.panel.reviewers)
@@ -172,6 +187,9 @@ def render_claim_map(report: EvaluationReport) -> str:
         f"Every audited claim from `{report.source_name}` (`sha256:{report.source_sha256}`) is mapped deterministically below.",
         "",
     ]
+    coverage = _criterion_coverage_text(report.counts)
+    if coverage:
+        lines.extend([f"**{coverage}**", ""])
     if has_panel:
         lines.extend(
             [
@@ -227,6 +245,11 @@ def _esc(value: object) -> str:
 def render_report_html(report: EvaluationReport) -> str:
     """Render self-contained, light/dark-adaptive static HTML audit report (zero external deps)."""
     overall = f"{report.overall_score:.2f}/10" if report.overall_score is not None else "N/A"
+    coverage = _criterion_coverage_text(report.counts)
+    coverage_html = ""
+    if coverage:
+        coverage_class = ' class="coverage-incomplete"' if report.counts["criteria_uncovered"] else ""
+        coverage_html = f"<p{coverage_class}>{_esc(coverage)}</p>"
     panel_lookup = (
         {d.panel_claim_id: d for d in report.panel.panel_claims}
         if report.panel is not None
@@ -489,6 +512,13 @@ h3 {{ margin: 0; font-size: 1rem; }}
 }}
 .kpi-label {{ font-size: 0.78rem; color: var(--muted); display: block; }}
 .kpi-val {{ font-size: 1.35rem; font-weight: 700; }}
+.coverage-incomplete {{
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-weight: 600;
+}}
 .table-wrapper {{
   overflow: auto;
   max-inline-size: 100%;
@@ -564,6 +594,7 @@ blockquote {{
     <div class="kpi"><span class="kpi-label">Quarantined (Blocked)</span><span class="kpi-val">{_esc(report.counts['quarantined'])}</span></div>
     <div class="kpi"><span class="kpi-label">MU Unresolved</span><span class="kpi-val">{_esc(report.counts['mu_unresolved'])} ({_esc(report.counts['mu_enforced'])} enforced)</span></div>
   </div>
+  {coverage_html}
 </header>
 {''.join(sections)}
 </main>

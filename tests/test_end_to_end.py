@@ -9,13 +9,75 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from syntropy_eval.cli import main
+from syntropy_eval.evaluator import evaluate_document
+from syntropy_eval.ingest import ingest_text
+from syntropy_eval.models import RawClaimFinding
+from syntropy_eval.report import write_report_bundle
+from syntropy_eval.rubric import load_rubric
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class CriterionCoverageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        rubric = load_rubric(ROOT / "rubrics/manuscript_peer_review.yaml")
+        self.rubric = replace(rubric, criteria=tuple(replace(c, weight=1.0) for c in rubric.criteria))
+        self.quote = "The manuscript states the central research question."
+        self.doc = ingest_text(self.quote, source_name="study.md")
+        self.finding = RawClaimFinding(
+            criterion_id=self.rubric.criteria[0].id,
+            claim_id="C01",
+            claim_text="The research question is explicit.",
+            source_quote=self.quote,
+            proposed_verdict="supported",
+            rationale="The manuscript states the research question.",
+            score=10.0,
+        )
+
+    def test_incomplete_audit_uses_full_denominator_and_renders_coverage(self) -> None:
+        report = evaluate_document(self.doc, self.rubric, findings=[self.finding])
+        self.assertEqual(report.overall_score, 2.0)
+        self.assertEqual([cs.score for cs in report.criterion_scores], [10.0, None, None, None, None])
+        self.assertEqual(report.counts["criteria_total"], 5)
+        self.assertEqual(report.counts["criteria_covered"], 1)
+        self.assertEqual(report.counts["criteria_uncovered"], 4)
+        self.assertEqual(report.counts["coverage_weight_pct"], 20)
+        self.assertTrue(all(type(value) is int for value in report.counts.values()))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = write_report_bundle(report, tmp)
+            for name in ("report_md", "report_html", "claim_map"):
+                with self.subTest(artifact=name):
+                    content = paths[name].read_text(encoding="utf-8")
+                    self.assertIn("Criterion coverage: 1/5 (20% rubric weight)", content)
+                    self.assertIn("incomplete coverage", content)
+            self.assertEqual(main(["verify-report", tmp]), 0)
+
+    def test_complete_audit_preserves_weighted_score(self) -> None:
+        findings = [
+            replace(self.finding, criterion_id=crit.id, claim_id=f"C{i}", score=float(i))
+            for i, crit in enumerate(self.rubric.criteria)
+        ]
+        report = evaluate_document(self.doc, self.rubric, findings=findings)
+        self.assertEqual(report.overall_score, 2.0)
+        self.assertEqual(report.counts["criteria_covered"], 5)
+        self.assertEqual(report.counts["criteria_uncovered"], 0)
+        self.assertEqual(report.counts["coverage_weight_pct"], 100)
+
+    def test_quarantined_findings_do_not_count_toward_coverage(self) -> None:
+        blocked = replace(self.finding, source_quote="This source quote was invented by the reviewer.")
+        report = evaluate_document(self.doc, self.rubric, findings=[blocked])
+        self.assertIsNone(report.overall_score)
+        self.assertEqual(report.counts["quarantined"], 1)
+        self.assertEqual(report.counts["criteria_covered"], 0)
+        self.assertEqual(report.counts["criteria_uncovered"], 5)
+        self.assertEqual(report.counts["coverage_weight_pct"], 0)
 
 
 class EndToEndTests(unittest.TestCase):
@@ -116,6 +178,11 @@ print(json.dumps({"findings": [{
             self.assertEqual(report["counts"]["contradicted"], 1)
             self.assertEqual(report["counts"]["mu_unresolved"], 1)
             self.assertEqual(report["counts"]["quarantined"], 1)
+            for claim in report["claims"]:
+                if not claim["quarantined"] and claim["effective_verdict"] != "mu_unresolved":
+                    self.assertTrue(claim["evidence_ids"], claim["claim_id"])
+                    self.assertTrue(claim["evidence_quote"].strip(), claim["claim_id"])
+                    self.assertTrue(claim["evidence_verified"], claim["claim_id"])
 
     def test_standalone_offline_structural_mode_without_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
